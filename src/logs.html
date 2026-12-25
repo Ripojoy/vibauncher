@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Логи — Vibauncher</title>
+    <link rel="stylesheet" href="logs.css" />
+  </head>
+  <body>
+    <header class="logs-head">
+      <div class="logs-title">
+        <span class="logs-dot" id="logsDot"></span>
+        <div class="logs-title-text">
+          <strong>Логи игры</strong>
+          <span class="logs-status" id="logsStatus">Ожидание запуска</span>
+        </div>
+      </div>
+      <div class="logs-actions">
+        <input
+          type="search"
+          id="logsFilter"
+          class="logs-input"
+          placeholder="Фильтр по тексту…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <label class="logs-check">
+          <input type="checkbox" id="logsAutoScroll" checked />
+          <span>Автопрокрутка</span>
+        </label>
+        <button type="button" class="logs-btn" id="logsCopyBtn">Копировать</button>
+        <button type="button" class="logs-btn" id="logsClearBtn">Очистить</button>
+      </div>
+    </header>
+
+    <main class="logs-view" id="logsView" tabindex="0">
+      <div class="logs-lines" id="logsLines"></div>
+      <div class="logs-empty" id="logsEmpty">
+        Логов пока нет. Запустите игру — строки появятся здесь.
+      </div>
+    </main>
+
+    <footer class="logs-foot">
+      <span id="logsCount">0 строк</span>
+      <span id="logsFilterInfo" class="logs-filter-info"></span>
+      <button type="button" class="logs-btn small" id="logsBottomBtn" hidden>
+        К последним строкам ↓
+      </button>
+    </footer>
+
+    <script src="theme.js" defer></script>
+    <script src="logs.js" defer></script>
+  </body>
+</html>

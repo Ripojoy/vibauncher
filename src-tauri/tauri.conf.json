@@ -1,0 +1,58 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vibauncher",
+  "version": "0.8.0",
+  "identifier": "com.user.vibauncher",
+  "build": {
+    "frontendDist": "../src"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Vibauncher",
+        "width": 1000,
+        "height": 700,
+        "minWidth": 780,
+        "minHeight": 560,
+        "center": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": true,
+    "publisher": "Vibauncher",
+    "shortDescription": "Minecraft лаунчер Vibauncher",
+    "longDescription": "Vibauncher — минималистичный лаунчер Minecraft Java Edition с профилями, Fabric/Forge/NeoForge/Quilt/OptiFine, Ely.by и несколькими аккаунтами, офлайн-режимом, отдельным окном логов и загрузкой модов, ресурспаков, шейдеров и модпаков с Modrinth.",
+    "category": "Game",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["Russian", "English"],
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJBRThCREI2M0E3MUNDQkIKUldTN3pIRTZ0cjNvdXFIeG83Y2hhVUdUSXJlazFISzJhd0FXMk1CUC9PaE5qaktvbkJlZU5zaTQK",
+      "endpoints": [
+        "https://github.com/Ripojoy/vibauncher/releases/latest/download/latest.json"
+      ]
+    }
+  }
+}

@@ -1,0 +1,1251 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vibauncher</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <button
+          type="button"
+          class="sidebar-collapse-btn"
+          id="sidebarCollapseBtn"
+          title="Свернуть панель до иконок"
+          aria-label="Свернуть панель до иконок"
+        >‹</button>
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 40 40" width="40" height="40" fill="none">
+              <defs>
+                <linearGradient id="vbLogoGrad" x1="5" y1="3" x2="35" y2="38" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#38bdf8"/>
+                  <stop offset="0.52" stop-color="#6366f1"/>
+                  <stop offset="1" stop-color="#a855f7"/>
+                </linearGradient>
+                <linearGradient id="vbLogoShine" x1="8" y1="4" x2="27" y2="24" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#ffffff" stop-opacity="0.42"/>
+                  <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+                </linearGradient>
+              </defs>
+              <rect x="2" y="2" width="36" height="36" rx="11" fill="url(#vbLogoGrad)"/>
+              <rect x="2.75" y="2.75" width="34.5" height="34.5" rx="10.4" stroke="#ffffff" stroke-opacity="0.3" stroke-width="1.5"/>
+              <circle cx="15" cy="12" r="11" fill="url(#vbLogoShine)"/>
+              <path d="M8.8 9.6h6.1L20 20.7l5.1-11.1h6.1L23.4 30h-6.8L8.8 9.6Z" fill="#ffffff"/>
+              <path d="M20 20.7 25.1 9.6h6.1L23.4 30H20V20.7Z" fill="#dbeafe" fill-opacity="0.72"/>
+              <path d="M10.6 9.6h3.3l6.1 14.1v3.1L10.6 9.6Z" fill="#eef2ff" fill-opacity="0.65"/>
+              <path d="m28.6 10.6 1.1-2.5 1.1 2.5 2.5 1.1-2.5 1.1-1.1 2.5-1.1-2.5-2.5-1.1 2.5-1.1Z" fill="#ffffff" fill-opacity="0.85"/>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <strong>Vibauncher</strong>
+          </div>
+        </div>
+
+        <div class="sidebar-active" id="sidebarActive" aria-label="Активная сборка и запуск">
+          <div class="builds-now" id="buildsNow">
+            <span class="builds-now-initial" id="buildsActiveInitial" aria-hidden="true">?</span>
+            <span class="builds-now-label" id="buildsNowLabel">Активная сборка</span>
+            <strong class="builds-now-name" id="buildsActiveName">Нет сборки</strong>
+            <span class="builds-now-meta" id="buildsActiveMeta"></span>
+          </div>
+          <div class="builds-launch">
+            <div class="progress-block" id="progressWrap" hidden>
+              <div class="progress-bar">
+                <div class="progress-fill" id="progressFill"></div>
+              </div>
+              <p class="muted small" id="progressLabel">Подготовка…</p>
+            </div>
+            <p class="status-line" id="status"></p>
+          </div>
+        </div>
+
+        <nav class="nav" aria-label="Разделы">
+          <button type="button" class="nav-item active" data-view="builds" title="Сборки">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><rect x="13.5" y="13.5" width="7" height="7" rx="2"/></svg>
+            </span>
+            <span class="nav-label">Сборки</span>
+          </button>
+          <button type="button" class="nav-item" data-view="content" title="Контент">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 20 8v8l-8 4.5L4 16V8Z"/><path d="M4 8l8 4.5L20 8"/><path d="M12 12.5V21"/></svg>
+            </span>
+            <span class="nav-label">Контент</span>
+          </button>
+          <button type="button" class="nav-item" data-view="stats" title="Статистика">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V4"/><path d="M4 20h16"/><rect x="7.5" y="12" width="3" height="5" rx="1"/><rect x="12.5" y="8" width="3" height="9" rx="1"/><rect x="17.5" y="5" width="3" height="12" rx="1"/></svg>
+            </span>
+            <span class="nav-label">Статистика</span>
+          </button>
+          <button type="button" class="nav-item" data-view="settings" title="Настройки">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 13.5a7.7 7.7 0 0 0 .05-3l1.9-1.4-2-3.4-2.2.9a7.6 7.6 0 0 0-2.6-1.5L14.2 2.5h-4.4l-.35 2.6a7.6 7.6 0 0 0-2.6 1.5l-2.2-.9-2 3.4 1.9 1.4a7.7 7.7 0 0 0 0 3l-1.9 1.4 2 3.4 2.2-.9a7.6 7.6 0 0 0 2.6 1.5l.35 2.6h4.4l.35-2.6a7.6 7.6 0 0 0 2.6-1.5l2.2.9 2-3.4Z"/></svg>
+            </span>
+            <span class="nav-label">Настройки</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-extra">
+          <div class="sidebar-hidden" id="buildsPanelHiddenWrap" hidden>
+            <button type="button" class="link-btn small" id="buildsHiddenToggleBtn"></button>
+            <div class="builds-panel-list builds-panel-list-hidden" id="buildsHiddenList" hidden></div>
+          </div>
+          <div class="builds-panel-foot sidebar-java">
+            <span class="dot" id="javaDot"></span>
+            <span id="javaStatus" class="small muted">Проверка Java…</span>
+            <button type="button" class="link-btn small" id="javaRetryBtn" title="Проверить Java снова">↻</button>
+            <button type="button" class="link-btn small" id="javaDownloadBtn" hidden>Скачать Java</button>
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <button type="button" class="account-chip" id="sideAccount" title="Аккаунт">
+            <span class="avatar" id="sideAvatar">?</span>
+            <span class="account-chip-text">
+              <strong id="sideAccountName">Гость</strong>
+              <small id="sideAccountMode">вход не выполнен</small>
+            </span>
+          </button>
+          <span class="version-tag" id="versionTag">v0.2.0</span>
+        </div>
+      </aside>
+
+      <main class="main">
+        <!-- ============================== Играть ============================== -->
+        <section class="view" id="view-home" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Играть</h1>
+              <p class="muted" id="subtitle">Minecraft Java Edition</p>
+            </div>
+            <button type="button" class="btn tonal" id="homeLogsBtn" title="Открыть окно логов">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>
+              Логи
+            </button>
+          </header>
+
+          <section class="card launch-card">
+            <div class="launch-grid">
+              <div class="profile-block">
+                <label class="field-label" for="profileSelect">Профиль</label>
+                <select id="profileSelect" class="input select"></select>
+                <div class="profile-actions">
+                  <button type="button" class="btn small tonal" id="newProfileBtn">Новый</button>
+                  <button type="button" class="btn small tonal" id="editProfileBtn">Изменить</button>
+                  <button type="button" class="btn small ghost-danger" id="deleteProfileBtn">
+                    Удалить
+                  </button>
+                </div>
+              </div>
+              <button type="button" class="btn primary play-btn" id="playBtn" disabled>
+                <span class="play-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M8 5.5v13a1 1 0 0 0 1.52.85l10.5-6.5a1 1 0 0 0 0-1.7L9.52 4.65A1 1 0 0 0 8 5.5Z"/></svg>
+                </span>
+                <span id="playBtnLabel">Играть</span>
+              </button>
+            </div>
+
+            <p class="muted small profile-summary" id="profileSummary"></p>
+          </section>
+
+        </section>
+
+        <!-- ============================== Сборки ============================== -->
+        <section class="view" id="view-builds" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Сборки</h1>
+              <p class="muted">Профили, их моды, ресурспаки и шейдеры</p>
+            </div>
+            <div class="row gap wrap">
+              <button type="button" class="btn ghost small" id="buildsLogsBtn" title="Открыть окно логов">Логи</button>
+              <button type="button" class="btn ghost small" id="buildsRefreshBtn">Обновить</button>
+              <button type="button" class="btn tonal small" id="buildsImportBtn">Импорт .mrpack / .zip</button>
+              <button type="button" class="btn primary small" id="buildsNewBtn">Новая сборка</button>
+            </div>
+          </header>
+
+          <div class="builds-layout builds-layout-single">
+            <div class="builds-main">
+              <div class="builds-dropzone" id="buildsDropzone">
+                <span class="builds-dropzone-icon" aria-hidden="true">📦</span>
+                <div class="builds-dropzone-text">
+                  <strong>Добавить готовую сборку</strong>
+                  <span class="muted small">Перетащите сюда <code>.mrpack</code> (Modrinth) или <code>.zip</code> с <code>manifest.json</code> (CurseForge) — лаунчер создаст новую сборку с файлами и overrides. Плитку можно настроить кнопкой 🎨, а ПКМ открывает меню сборки.</span>
+                </div>
+              </div>
+
+              <div id="buildsViewList" class="builds-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================== Контент (Modrinth-style) ============================== -->
+        <section class="view" id="view-content" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Контент</h1>
+              <p class="muted" id="contentSubtitle">Моды, ресурспаки, шейдеры и модпаки с Modrinth</p>
+            </div>
+            <button type="button" class="btn ghost small" id="contentRefreshBtn">Обновить</button>
+          </header>
+
+          <div class="tabs content-tabs" id="contentTabs" role="tablist">
+            <button type="button" class="tab active" data-kind="mod" role="tab">
+              <span class="tab-icon tab-icon-mods" aria-hidden="true">🧩</span>
+              <span class="tab-label">Моды</span>
+            </button>
+            <button type="button" class="tab" data-kind="resourcepack" role="tab">
+              <span class="tab-icon tab-icon-packs" aria-hidden="true">🖼️</span>
+              <span class="tab-label">Ресурспаки</span>
+            </button>
+            <button type="button" class="tab" data-kind="shader" role="tab">
+              <span class="tab-icon tab-icon-shaders" aria-hidden="true">🌅</span>
+              <span class="tab-label">Шейдеры</span>
+            </button>
+            <button type="button" class="tab" data-kind="modpack" role="tab">
+              <span class="tab-icon tab-icon-modpacks" aria-hidden="true">📦</span>
+              <span class="tab-label">Модпаки</span>
+            </button>
+          </div>
+
+          <div id="contentBrowser">
+            <div class="content-tools modrinth-search">
+              <div class="search-box">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+                <input
+                  type="search"
+                  class="input search-input"
+                  id="contentSearch"
+                  placeholder="Поиск по названию, автору или описанию…"
+                  autocomplete="off"
+                />
+              </div>
+              <button type="button" class="btn primary small" id="contentSearchBtn">Найти</button>
+            </div>
+
+            <div class="content-layout">
+              <aside class="content-sidebar" id="contentFilterBar" aria-label="Фильтры контента">
+                <div class="sidebar-head">
+                  <strong>Фильтры</strong>
+                  <button type="button" class="link-btn small" id="contentResetFiltersBtn">Сбросить</button>
+                </div>
+
+                <div class="content-scope" id="contentScopeBar" hidden>
+                  <span class="content-scope-label" id="contentScopeLabel"></span>
+                  <button type="button" class="link-btn small" id="contentScopeExitBtn">Показать всё</button>
+                </div>
+
+                <div class="filter-section" id="contentVersionField">
+                  <div class="filter-title"><span aria-hidden="true">🎮</span> Версия Minecraft</div>
+                  <input
+                    type="search"
+                    class="input sidebar-search"
+                    id="contentVersionSearch"
+                    placeholder="Найти версию…"
+                    autocomplete="off"
+                    aria-label="Поиск версии Minecraft"
+                  />
+                  <div class="filter-chips filter-chips-versions" id="contentVersionChips" role="group" aria-label="Версия Minecraft"></div>
+                  <select id="contentGameVersion" class="input select" hidden>
+                    <option value="">Любая версия</option>
+                  </select>
+                </div>
+
+                <div class="filter-section" id="contentLoaderField">
+                  <div class="filter-title"><span aria-hidden="true">🧵</span> Загрузчик</div>
+                  <div class="filter-chips" id="contentLoaderChips" role="group" aria-label="Загрузчик"></div>
+                  <select id="contentLoader" class="input select" hidden>
+                    <option value="">Любой загрузчик</option>
+                    <option value="fabric">Fabric</option>
+                    <option value="forge">Forge</option>
+                  </select>
+                </div>
+
+                <div class="filter-section filter-profile-section" id="contentProfileField">
+                  <label class="check-row small filter-profile-row" id="contentFilterRow">
+                    <input type="checkbox" id="contentOnlyProfile" />
+                    <span id="contentProfileLabel">Только для моего профиля</span>
+                  </label>
+                </div>
+
+                <div class="filter-section">
+                  <div class="filter-title"><span aria-hidden="true">🏷️</span> Категория</div>
+                  <input
+                    type="search"
+                    class="input sidebar-search"
+                    id="contentCategorySearch"
+                    placeholder="Найти категорию…"
+                    autocomplete="off"
+                    aria-label="Поиск категории"
+                  />
+                  <div class="filter-chips filter-chips-categories" id="contentCategoryChips" role="group" aria-label="Категория"></div>
+                  <select id="contentCategory" class="input select" hidden>
+                    <option value="">Все темы</option>
+                  </select>
+                </div>
+              </aside>
+
+              <div class="content-main">
+                <div class="notice" id="contentNotice" hidden></div>
+                <div class="content-progress" id="contentProgress" hidden>
+                  <div class="progress-bar compact">
+                    <div class="progress-fill" id="contentProgressFill"></div>
+                  </div>
+                  <span class="small muted" id="contentProgressLabel"></span>
+                </div>
+
+                <div class="results-head">
+                  <span class="muted small" id="contentStatus"></span>
+                </div>
+                <div class="results modrinth-results" id="contentResults"></div>
+                <div class="more-row">
+                  <button type="button" class="btn tonal" id="contentMoreBtn" hidden>Показать ещё</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="contentInstalled" hidden>
+            <p class="muted small" id="installedDir"></p>
+            <div id="installedGroups"></div>
+          </div>
+        </section>
+
+        <!-- ============================== Статистика ============================== -->
+        <section class="view" id="view-stats" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Статистика</h1>
+              <p class="muted">Наигранное время, запуски и аварийные завершения</p>
+            </div>
+            <button type="button" class="btn ghost small" id="statsRefreshBtn">🔄 Обновить</button>
+          </header>
+          <div id="statsContent"></div>
+        </section>
+
+        <!-- ============================== Настройки ============================== -->
+        <section class="view" id="view-settings" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Настройки</h1>
+              <p class="muted">Поведение лаунчера, оформление Material You и система</p>
+            </div>
+            <span class="muted small" id="settingsSaved"></span>
+          </header>
+
+          <section class="card settings-card">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6h14M5 10h14M5 14h9M5 18h6"/></svg>
+              </div>
+              <div>
+                <h2>Логи и запуск</h2>
+                <p class="muted small">Окно логов и поведение при старте игры</p>
+              </div>
+            </div>
+            <label class="switch-row">
+              <span>
+                <strong>Показывать окно логов при запуске игры</strong>
+                <small class="muted"
+                  >Окно логов откроется вместе со стартом Minecraft. При вылете или ошибке
+                  запуска оно показывается всегда, даже если эта опция выключена.</small
+                >
+              </span>
+              <input type="checkbox" class="switch" id="setShowLogs" />
+            </label>
+            <label class="switch-row">
+              <span>
+                <strong>Сворачивать в трей при закрытии окна</strong>
+                <small class="muted"
+                  >При закрытии окна лаунчер прячется в системный трей и продолжает работать.
+                  Вернуть окно можно кликом по значку в трее — там же есть пункты «▶ Играть» и
+                  «Выход». Если значок трея недоступен, окно закроется как обычно.</small
+                >
+              </span>
+              <input type="checkbox" class="switch" id="setCloseToTray" />
+            </label>
+            <div class="row gap">
+              <button type="button" class="btn tonal small" id="settingsOpenLogsBtn">
+                Открыть окно логов
+              </button>
+            </div>
+          </section>
+
+          <section class="card settings-card">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7.5h10M18 7.5h2M4 16.5h2M10 16.5h10"/><circle cx="16" cy="7.5" r="2.2"/><circle cx="8" cy="16.5" r="2.2"/></svg>
+              </div>
+              <div>
+                <h2>Версии Minecraft</h2>
+                <p class="muted small">Список версий в сборках и фильтрах контента</p>
+              </div>
+            </div>
+            <label class="switch-row">
+              <span>
+                <strong>Показывать снапшоты</strong>
+                <small class="muted"
+                  >Добавлять снапшоты (например, 25w14a) в список версий. Без этого переключателя
+                  показываются только релизы от последней до 1.0.</small
+                >
+              </span>
+              <input type="checkbox" class="switch" id="setShowSnapshots" />
+            </label>
+          </section>
+
+          <section class="card settings-card" id="elySkinsCard">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.4 2.9 7.6 7 9.5 4.1-1.9 7-5.1 7-9.5V6l-7-3Z"/><path d="m9 12 2.2 2.2L15.3 10"/></svg>
+              </div>
+              <div>
+                <h2>Скины Ely.by</h2>
+                <p class="muted small">Скин и плащ в игре без модов — через authlib-injector</p>
+              </div>
+            </div>
+            <label class="switch-row">
+              <span>
+                <strong>Показывать скины Ely.by в игре</strong>
+                <small class="muted"
+                  >При запуске игры с аккаунтом Ely.by лаунчер подключает authlib-injector:
+                  скин и плащ видны в игре и на серверах без установки модов. Небольшой компонент
+                  скачивается один раз при первом запуске и проверяется по контрольной сумме.</small
+                >
+              </span>
+              <input type="checkbox" class="switch" id="setElybySkins" />
+            </label>
+            <p class="muted small" id="elySkinsHint"></p>
+          </section>
+
+          <section class="card settings-card appearance-card">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2.2-.9 2.2-2 0-.6-.2-1-.5-1.4-.3-.4-.4-.8-.4-1.2 0-1 .8-1.7 1.9-1.7h1.6a3.7 3.7 0 0 0 3.7-3.8c0-3.8-3.8-6.9-8.5-6.9Z"/><circle cx="7.8" cy="11" r="1.1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="7.6" r="1.1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="7.6" r="1.1" fill="currentColor" stroke="none"/></svg>
+              </div>
+              <div>
+                <h2>Оформление Material You</h2>
+                <p class="muted small">Палитра строится из выбранного акцентного цвета, настройки применяются сразу</p>
+              </div>
+            </div>
+
+            <div class="appearance-grid">
+              <div class="setting-block span-2">
+                <span class="field-label">Тема</span>
+                <div class="segmented" id="setThemeSegment" role="group" aria-label="Тема">
+                  <button type="button" class="seg-btn" data-theme-choice="system">Как в системе</button>
+                  <button type="button" class="seg-btn" data-theme-choice="light">Светлая</button>
+                  <button type="button" class="seg-btn" data-theme-choice="dark">Тёмная</button>
+                  <button type="button" class="seg-btn seg-btn-nothing" data-theme-choice="nothing" title="Монохромная тема Nothing с фирменным точечным шрифтом Ndot">● Nothing</button>
+                </div>
+                <span class="muted small" id="settingsThemeStatus"></span>
+              </div>
+
+              <label class="field span-2">
+                <span class="field-label">Шрифт интерфейса</span>
+                <select id="setFontFamily" class="input select">
+                  <option value="system">Системный — Segoe UI</option>
+                  <option value="nothing">Nothing — Ndot 55 (фирменный точечный)</option>
+                  <option value="nothing57">Nothing — Ndot 57</option>
+                  <option value="rubik">Rubik — мягкий округлый</option>
+                  <option value="jetbrains">JetBrains Mono — программистский</option>
+                  <option value="pixel">Press Start 2P — пиксельный</option>
+                  <option value="doto">Doto — точечная матрица</option>
+                  <option value="serif">Serif — с засечками</option>
+                  <option value="mono">Mono — системный моноширинный</option>
+                </select>
+                <span class="font-samples" aria-hidden="true">
+                  <span class="font-sample" data-font-sample="nothing" style="font-family: 'Ndot55', sans-serif">NOTHING 26.4.1</span>
+                  <span class="font-sample" data-font-sample="rubik" style="font-family: 'Viba Rubik', sans-serif">Сборки и моды</span>
+                  <span class="font-sample" data-font-sample="jetbrains" style="font-family: 'Viba JetBrains Mono', monospace">Fabric 0.20.1</span>
+                  <span class="font-sample" data-font-sample="pixel" style="font-family: 'Viba Press Start', monospace">PLAY</span>
+                </span>
+              </label>
+
+              <div class="setting-block span-2">
+                <span class="field-label">Акцентный цвет</span>
+                <div class="accent-row">
+                  <div class="accent-swatches" id="accentSwatches"></div>
+                  <label class="accent-custom" title="Свой цвет">
+                    <input type="color" id="setAccentCustom" value="#6750a4" />
+                    <span class="small">Свой цвет</span>
+                  </label>
+                  <span class="muted small mono" id="setAccentValue">#6750a4</span>
+                </div>
+              </div>
+
+              <label class="field">
+                <span class="field-label">Фон окна</span>
+                <select id="setBackgroundStyle" class="input select">
+                  <option value="tonal">Тональный (Material You)</option>
+                  <option value="gradient">Мягкий градиент</option>
+                  <option value="plain">Однотонный</option>
+                </select>
+              </label>
+
+              <div class="setting-block span-2 wallpaper-block">
+                <span class="field-label">Обои окна</span>
+                <div class="wallpaper-swatches" id="wallpaperSwatches" role="group" aria-label="Обои окна"></div>
+                <div class="row gap wrap wallpaper-actions">
+                  <button type="button" class="btn tonal small" id="wallpaperPickBtn">
+                    📁 Своё изображение
+                  </button>
+                  <button type="button" class="btn ghost small" id="wallpaperClearBtn" hidden>
+                    Убрать изображение
+                  </button>
+                  <input type="file" id="wallpaperFileInput" accept="image/*" hidden />
+                  <span class="muted small" id="wallpaperHint"></span>
+                </div>
+                <div class="wallpaper-ranges">
+                  <div class="field">
+                    <span class="field-label">Затемнение: <span id="setWallpaperDimValue">18</span>%</span>
+                    <input type="range" class="range" id="setWallpaperDim" min="0" max="80" step="1" value="18" />
+                  </div>
+                  <div class="field">
+                    <span class="field-label">Размытие: <span id="setWallpaperBlurValue">0</span> px</span>
+                    <input type="range" class="range" id="setWallpaperBlur" min="0" max="24" step="1" value="0" />
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <span class="field-label">Скругление углов: <span id="setCornerRadiusValue">20</span> px</span>
+                <input type="range" class="range" id="setCornerRadius" min="0" max="28" step="1" value="20" />
+              </div>
+
+              <div class="field">
+                <span class="field-label">Масштаб текста: <span id="setFontScaleValue">100</span>%</span>
+                <input type="range" class="range" id="setFontScale" min="0.85" max="1.25" step="0.05" value="1" />
+              </div>
+
+              <label class="switch-row compact">
+                <span>
+                  <strong>Компактная боковая панель</strong>
+                  <small class="muted">Оставить только иконки разделов</small>
+                </span>
+                <input type="checkbox" class="switch" id="setCompactSidebar" />
+              </label>
+
+              <label class="switch-row compact">
+                <span>
+                  <strong>Компактная плотность</strong>
+                  <small class="muted">Меньше отступов в списках и карточках</small>
+                </span>
+                <input type="checkbox" class="switch" id="setCompactDensity" />
+              </label>
+
+              <label class="switch-row compact">
+                <span>
+                  <strong>Анимации интерфейса</strong>
+                  <small class="muted">Плавные переходы и появление элементов</small>
+                </span>
+                <input type="checkbox" class="switch" id="setAnimations" />
+              </label>
+
+              <label class="switch-row compact">
+                <span>
+                  <strong>Высокий контраст</strong>
+                  <small class="muted">Более тёмные контуры и текст</small>
+                </span>
+                <input type="checkbox" class="switch" id="setHighContrast" />
+              </label>
+
+              <div class="setting-block span-2 appearance-preview" id="appearancePreview">
+                <div class="preview-head">
+                  <strong>Предпросмотр</strong>
+                  <span class="muted small">так выглядят элементы</span>
+                </div>
+                <div class="preview-row">
+                  <button type="button" class="btn primary small" tabindex="-1">Играть</button>
+                  <button type="button" class="btn tonal small" tabindex="-1">Сборки</button>
+                  <button type="button" class="btn ghost small" tabindex="-1">Текст</button>
+                  <span class="chip">Material You</span>
+                  <span class="chip source-chip modrinth">Modrinth</span>
+                  <span class="chip source-chip local">Локальный</span>
+                </div>
+                <div class="progress-bar compact"><div class="progress-fill" style="width: 64%"></div></div>
+              </div>
+            </div>
+
+            <div class="row gap appearance-foot">
+              <button type="button" class="btn tonal small" id="setResetAppearance">
+                Сбросить оформление
+              </button>
+              <button type="button" class="btn ghost small" id="showOnboardingBtn" title="Открыть мастер первого запуска заново">
+                ✨ Обучение
+              </button>
+            </div>
+          </section>
+
+          <section class="card settings-card">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="12" rx="2.5"/><path d="M8 20h8M12 16.5V20"/></svg>
+              </div>
+              <div>
+                <h2>Система</h2>
+                <p class="muted small">Аккаунт, Java и папка игры</p>
+              </div>
+            </div>
+            <div class="kv">
+              <span class="muted small">Аккаунт</span>
+              <span id="settingsAccount">—</span>
+            </div>
+            <div class="kv">
+              <span class="muted small">Java</span>
+              <span id="setJavaStatus">Проверка…</span>
+            </div>
+            <div class="row gap">
+              <button type="button" class="btn tonal small" id="setJavaRetryBtn">Проверить Java</button>
+              <button type="button" class="btn tonal small" id="setJavaDownloadBtn" hidden>
+                Скачать Java
+              </button>
+            </div>
+            <div class="kv">
+              <span class="muted small">Папка игры</span>
+              <span class="mono small" id="setGameDir">—</span>
+            </div>
+            <div class="row gap">
+              <button type="button" class="btn tonal small" id="pickGameDirBtn">Изменить папку</button>
+              <button type="button" class="btn tonal small" id="resetGameDirBtn" hidden>
+                Сбросить
+              </button>
+            </div>
+            <p class="hint" id="gameDirHint">
+              Здесь хранятся версии, библиотеки, моды и миры. После смены папки списки версий и
+              содержимое сборок обновятся; уже установленные файлы никуда не переносятся.
+            </p>
+          </section>
+
+          <section class="card settings-card storage-card" id="storageCard">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5V12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V5.5"/><path d="M4.5 12v6.5c0 1.5 3.4 2.8 7.5 2.8s7.5-1.2 7.5-2.8V12"/></svg>
+              </div>
+              <div>
+                <h2>Хранилище и файлы</h2>
+                <p class="muted small">
+                  Размеры папок игры, активной сборки и данных лаунчера, а также проверка файлов
+                  версии
+                </p>
+              </div>
+            </div>
+            <div class="storage-toolbar">
+              <span class="muted small" id="storageSummary">—</span>
+              <button type="button" class="btn tonal small" id="storageRefreshBtn">
+                🔄 Пересчитать
+              </button>
+            </div>
+            <div id="storageReport" class="storage-report"></div>
+            <div class="files-check-block">
+              <div class="files-check-head">
+                <strong>Проверка файлов игры</strong>
+                <p class="muted small" id="filesCheckHint">
+                  Локальная сверка файлов версии активной сборки (версия, библиотеки, ресурсы и
+                  asset-индекс) с контрольными суммами — без обращения к сети.
+                </p>
+              </div>
+              <div class="row gap wrap">
+                <button type="button" class="btn tonal small" id="filesCheckBtn">
+                  Проверить файлы
+                </button>
+                <button type="button" class="btn primary small" id="filesRepairBtn" hidden>
+                  Исправить
+                </button>
+              </div>
+              <div class="files-progress" id="filesProgressWrap" hidden>
+                <div class="progress-bar compact">
+                  <div class="progress-fill" id="filesProgressFill"></div>
+                </div>
+                <p class="muted small" id="filesProgressLabel"></p>
+              </div>
+              <p class="small files-check-summary" id="filesCheckSummary"></p>
+              <div id="filesReport" class="files-report"></div>
+            </div>
+          </section>
+
+          <section class="card settings-card updates-card" id="updatesCard">
+            <div class="settings-card-head">
+              <div class="settings-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.9 3"/><path d="M20 20v-4h-4"/></svg>
+              </div>
+              <div>
+                <h2>Обновления</h2>
+                <p class="muted small">
+                  Автоматическая проверка новых версий Vibauncher в GitHub Releases и установка
+                  обновлений прямо из лаунчера
+                </p>
+              </div>
+            </div>
+            <div class="kv">
+              <span class="muted small">Установленная версия</span>
+              <span class="mono small" id="updateCurrentVersion">—</span>
+            </div>
+            <div class="kv">
+              <span class="muted small">Последняя версия</span>
+              <span class="mono small" id="updateLatestVersion">—</span>
+            </div>
+            <div class="update-status-row">
+              <span class="update-status-dot" id="updateStatusDot" aria-hidden="true"></span>
+              <span class="muted small" id="updateStatusText">Проверка ещё не выполнялась</span>
+            </div>
+            <div class="row gap wrap update-actions">
+              <button type="button" class="btn tonal small" id="checkUpdatesBtn">
+                🔄 Проверить обновления
+              </button>
+              <button type="button" class="btn primary small" id="installUpdateBtn" hidden>
+                ⬇️ Скачать и установить
+              </button>
+            </div>
+            <div class="update-progress" id="updateProgressWrap" hidden>
+              <div class="progress-bar compact">
+                <div class="progress-fill" id="updateProgressFill"></div>
+              </div>
+              <p class="muted small" id="updateProgressLabel"></p>
+            </div>
+            <div class="update-notes" id="updateNotes" hidden>
+              <strong class="small">Что нового</strong>
+              <p class="muted small" id="updateNotesText"></p>
+            </div>
+            <p class="hint" id="updateHint">
+              Обновления подписаны и скачиваются с GitHub Releases; после установки лаунчер
+              перезапустится автоматически.
+            </p>
+          </section>
+
+          <section class="card mini-readme">
+            <div class="mini-readme-mark" aria-hidden="true">V</div>
+            <div class="mini-readme-text">
+              <h2>Мини-README</h2>
+              <p>
+                <strong>Vibauncher</strong> — лаунчер Minecraft Java Edition, написанный на
+                <strong>Rust</strong> и <strong>Tauri v2</strong>. Умеет запускать игру, собирать
+                профили с Fabric, Forge, NeoForge, Quilt и OptiFine, копировать сборки вместе с
+                папкой инстанса, входить через Ely.by и хранить несколько аккаунтов, устанавливать
+                моды, ресурспаки, шейдеры и модпаки с Modrinth, разбирать краши, делать резервные
+                копии миров и настроек, проверять целостность файлов, показывать статистику и
+                сворачиваться в системный трей, а также менять оформление в стиле Material You.
+              </p>
+              <span class="muted small">Версия <span id="readmeVersion">0.8.0</span></span>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <!-- ============================== Модалка: профиль ============================== -->
+    <div class="modal-backdrop" id="profileModal" hidden>
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="profileModalTitle">Профиль</h2>
+          <button type="button" class="icon-btn" id="closeProfileModalBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field span-2">
+              <span class="field-label">Название</span>
+              <input type="text" class="input" id="pfName" maxlength="60" autocomplete="off" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Версия Minecraft</span>
+              <select id="pfVersion" class="input select"></select>
+            </label>
+            <label class="field">
+              <span class="field-label">Загрузчик</span>
+              <select id="pfLoader" class="input select">
+                <option value="vanilla">Vanilla (без модов)</option>
+                <option value="fabric">Fabric</option>
+                <option value="forge">Forge</option>
+                <option value="quilt">Quilt</option>
+                <option value="neoforge">NeoForge</option>
+                <option value="optifine">OptiFine</option>
+              </select>
+            </label>
+
+            <div class="field span-2" id="pfLoaderVersionWrap" hidden>
+              <span class="field-label">Версия загрузчика</span>
+              <div class="inline-select-row">
+                <select id="pfLoaderVersion" class="input select"></select>
+                <button
+                  type="button"
+                  class="btn small ghost"
+                  id="pfLoaderRetryBtn"
+                  title="Обновить список версий загрузчика"
+                  aria-label="Обновить список версий загрузчика"
+                >↻</button>
+              </div>
+            </div>
+            <p class="hint span-2" id="pfLoaderHint"></p>
+
+            <label class="check-row span-2">
+              <input type="checkbox" id="pfSeparate" checked />
+              <span class="small">Отдельная папка инстанса (свои моды, миры и настройки)</span>
+            </label>
+            <label class="field span-2">
+              <span class="field-label">Название папки инстанса (необязательно)</span>
+              <input
+                type="text"
+                class="input"
+                id="pfInstanceName"
+                placeholder="Например, my-modpack"
+                autocomplete="off"
+              />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Мин. ОЗУ, МБ</span>
+              <input type="number" class="input" id="pfMinMem" min="256" step="256" />
+            </label>
+            <label class="field">
+              <span class="field-label">Макс. ОЗУ, МБ</span>
+              <input type="number" class="input" id="pfMaxMem" min="256" step="256" />
+            </label>
+            <label class="field">
+              <span class="field-label">Ширина окна (0 — по умолчанию)</span>
+              <input type="number" class="input" id="pfWidth" min="0" />
+            </label>
+            <label class="field">
+              <span class="field-label">Высота окна (0 — по умолчанию)</span>
+              <input type="number" class="input" id="pfHeight" min="0" />
+            </label>
+            <label class="field span-2">
+              <span class="field-label">Доп. аргументы JVM</span>
+              <input type="text" class="input" id="pfJvmArgs" placeholder="-XX:+UseG1GC …" />
+            </label>
+            <label class="field span-2">
+              <span class="field-label">Доп. аргументы игры</span>
+              <input type="text" class="input" id="pfGameArgs" placeholder="--fullscreen …" />
+            </label>
+            <p class="hint span-2" id="pfVersionInfo"></p>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" id="cancelProfileBtn">Отмена</button>
+          <button type="button" class="btn primary" id="saveProfileBtn">Сохранить</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Модалка: версии контента ============================== -->
+    <div class="modal-backdrop" id="versionsModal" hidden>
+      <div class="modal-card wide">
+        <div class="modal-head">
+          <div class="modal-title-row">
+            <div class="project-icon modal-project-icon" id="versionsProjectIcon"><span>?</span></div>
+            <div>
+              <h2 id="versionsTitle">Версии</h2>
+              <p class="muted small" id="versionsSubtitle"></p>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" id="versionsCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="content-progress inset" id="versionsProgress" hidden>
+          <div class="progress-bar compact">
+            <div class="progress-fill" id="versionsProgressFill"></div>
+          </div>
+          <span class="small muted" id="versionsProgressLabel"></span>
+        </div>
+        <div class="modal-body" id="versionsBody">
+          <div class="tabs" id="versionsTabs">
+            <button type="button" class="tab active" data-tab="install">Установить</button>
+            <button type="button" class="tab" data-tab="builds">Сборки</button>
+          </div>
+
+          <div id="versionsTabInstall" class="tab-panel">
+            <div class="install-card">
+              <div class="install-info">
+                <p class="muted small" id="installProjectSubtitle"></p>
+                <p class="muted small" id="installLatestInfo"></p>
+              </div>
+              <div class="install-actions">
+                <button type="button" class="btn primary" id="installLatestBtn">Установить</button>
+                <span class="muted small" id="installLatestHint"></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="versionsTabBuilds" class="tab-panel hidden">
+            <div class="builds-header">
+              <h3 class="section-title">Все версии</h3>
+              <span class="muted small" id="buildsCount"></span>
+            </div>
+            <div class="content-progress inset" id="buildsProgress" hidden>
+              <div class="progress-bar compact">
+                <div class="progress-fill" id="buildsProgressFill"></div>
+              </div>
+              <span class="small muted" id="buildsProgressLabel"></span>
+            </div>
+            <div id="buildsList"></div>
+            <div id="buildsInstalled" class="builds-installed">
+              <div class="builds-header">
+                <h3 class="section-title">Установлено для этого проекта</h3>
+                <span class="muted small" id="buildsInstalledCount"></span>
+              </div>
+              <div id="buildsInstalledList"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Модалка: аккаунт ============================== -->
+    <div class="modal-backdrop" id="accountModal" hidden>
+      <div class="modal-card account-modal-card">
+        <div class="modal-head">
+          <div>
+            <h2>Аккаунт</h2>
+            <p class="muted small">Вход через Microsoft, Ely.by или офлайн-режим</p>
+          </div>
+          <button type="button" class="icon-btn" id="closeAccountModalBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="modal-body">
+          <section class="saved-accounts" id="savedAccounts" hidden>
+            <div class="saved-accounts-head">
+              <strong>Сохранённые аккаунты</strong>
+              <span class="muted small" id="savedAccountsCount"></span>
+            </div>
+            <div class="saved-accounts-list" id="savedAccountsList"></div>
+          </section>
+          <section class="account-card account-card-modal" id="accountCard">
+            <div id="accountLoggedIn" hidden>
+              <div class="account-row">
+                <span class="avatar large" id="accountAvatar">?</span>
+                <div class="account-info">
+                  <strong id="accountName">Игрок</strong>
+                  <span class="muted small" id="accountMode"></span>
+                  <span class="provider-badge ely" id="accountProviderBadge" hidden>Ely.by</span>
+                </div>
+                <button type="button" class="btn small tonal" id="logoutBtn">Выйти</button>
+              </div>
+            </div>
+
+            <div id="loginArea">
+              <div class="account-method">
+                <div class="account-row">
+                  <div class="account-info">
+                    <strong>Microsoft</strong>
+                    <span class="muted small" id="accountStatus">Проверка входа…</span>
+                  </div>
+                  <button type="button" class="btn primary small" id="loginBtn">
+                    Войти через Microsoft
+                  </button>
+                </div>
+              </div>
+
+              <div class="account-method ely-method">
+                <div class="account-method-head">
+                  <div class="account-info">
+                    <strong>Ely.by <span class="provider-badge ely">Ely.by</span></strong>
+                    <span class="muted small">Скин и плащ в игре без модов</span>
+                  </div>
+                  <button type="button" class="link-btn small" id="elySkinsLink">
+                    Сменить скин на ely.by
+                  </button>
+                </div>
+                <div class="ely-login-row">
+                  <input
+                    type="text"
+                    class="input"
+                    id="elyLogin"
+                    placeholder="Логин или почта"
+                    autocomplete="username"
+                  />
+                  <input
+                    type="password"
+                    class="input"
+                    id="elyPassword"
+                    placeholder="Пароль"
+                    autocomplete="current-password"
+                  />
+                  <button type="button" class="btn primary small" id="elyLoginBtn">Войти</button>
+                </div>
+                <div class="ely-login-row" id="ely2faRow" hidden>
+                  <input
+                    type="text"
+                    class="input"
+                    id="ely2faCode"
+                    placeholder="Код 2FA из приложения или письма"
+                    maxlength="16"
+                    autocomplete="one-time-code"
+                  />
+                  <button type="button" class="btn primary small" id="ely2faBtn">
+                    Подтвердить код
+                  </button>
+                  <button type="button" class="btn ghost small" id="ely2faCancelBtn">Отмена</button>
+                </div>
+                <p class="small ely-status" id="elyStatus" hidden></p>
+                <p class="small ely-register" id="elyRegisterRow">
+                  Нет аккаунта?
+                  <button type="button" class="link-btn" id="elyRegisterBtn">
+                    Зарегистрироваться на Ely.by
+                  </button>
+                </p>
+              </div>
+
+              <div class="offline-row" id="offlineRow">
+                <span class="muted small">или офлайн-режим:</span>
+                <input
+                  type="text"
+                  class="input"
+                  id="offlineName"
+                  maxlength="16"
+                  placeholder="Никнейм (до 16 символов)"
+                  autocomplete="off"
+                />
+                <button type="button" class="btn small tonal" id="offlineBtn">Войти</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Модалка: выбор сборки для установки ============================== -->
+    <div class="modal-backdrop" id="buildChooserModal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <div class="modal-title-row">
+            <div class="project-icon modal-project-icon" id="buildChooserIcon"><span>?</span></div>
+            <div>
+              <h2 id="buildChooserTitle">Установить в сборку</h2>
+              <p class="muted small" id="buildChooserSubtitle"></p>
+            </div>
+          </div>
+          <button type="button" class="icon-btn" id="buildChooserCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint" id="buildChooserHint"></p>
+          <div id="buildChooserList" class="build-chooser-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Модалка: оформление плитки сборки ============================== -->
+    <div class="modal-backdrop" id="tileCustomizeModal" hidden>
+      <div class="modal-card tile-modal-card" role="dialog" aria-modal="true" aria-labelledby="tileCustomizeTitle">
+        <div class="modal-head">
+          <div>
+            <h2 id="tileCustomizeTitle">Оформление плитки</h2>
+            <p class="muted small" id="tileCustomizeName"></p>
+          </div>
+          <button type="button" class="icon-btn" id="tileCustomizeCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="modal-body tile-modal-body">
+          <div class="tile-preview-wrap">
+            <div class="build-tile tile-preview" id="tilePreview" aria-hidden="true"></div>
+          </div>
+
+          <div class="tile-field">
+            <span class="field-label">Форма</span>
+            <div class="tile-option-row" id="tileShapeOptions" role="group" aria-label="Форма плитки"></div>
+          </div>
+
+          <div class="tile-field">
+            <span class="field-label">Размер</span>
+            <div class="tile-option-row" id="tileSizeOptions" role="group" aria-label="Размер плитки"></div>
+          </div>
+
+          <div class="tile-field">
+            <span class="field-label">Цвет фона</span>
+            <div class="tile-color-row">
+              <div class="tile-color-swatches" id="tileColorSwatches" role="group" aria-label="Цвет фона плитки"></div>
+              <label class="tile-color-custom">
+                <span class="small muted">Свой цвет</span>
+                <input type="color" id="tileCustomColor" value="#6366f1" />
+              </label>
+            </div>
+          </div>
+
+          <div class="tile-field">
+            <span class="field-label">Иконка из Minecraft</span>
+            <div class="tile-icon-grid" id="tileIconGrid" role="group" aria-label="Иконка плитки"></div>
+          </div>
+        </div>
+        <div class="modal-foot tile-modal-foot">
+          <button type="button" class="btn ghost small" id="tileResetBtn">Сбросить</button>
+          <span class="tile-foot-spacer"></span>
+          <button type="button" class="btn ghost" id="tileCustomizeCancelBtn">Отмена</button>
+          <button type="button" class="btn primary" id="tileCustomizeSaveBtn">Сохранить</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Модалка: сервер сборки ============================== -->
+    <div class="modal-backdrop" id="serverModal" hidden>
+      <div class="modal-card server-modal-card" role="dialog" aria-modal="true" aria-labelledby="serverModalTitle">
+        <div class="modal-head">
+          <div>
+            <h2 id="serverModalTitle">Добавить сервер</h2>
+            <p class="muted small" id="serverModalSubtitle"></p>
+          </div>
+          <button type="button" class="icon-btn" id="serverModalCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="form-grid">
+            <label class="field span-2">
+              <span class="field-label">Название (необязательно)</span>
+              <input
+                type="text"
+                class="input"
+                id="serverNameInput"
+                maxlength="60"
+                placeholder="Например, Сервер друзей"
+                autocomplete="off"
+              />
+            </label>
+            <label class="field span-2">
+              <span class="field-label">Адрес сервера</span>
+              <input
+                type="text"
+                class="input"
+                id="serverIpInput"
+                maxlength="253"
+                placeholder="play.example.com или 127.0.0.1:25565"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <p class="hint span-2" id="serverModalHint">
+              Адрес и название сохраняются в <code>servers.dat</code> папки инстанса — сервер появится в
+              списке «Сетевая игра» в Minecraft. Если порт не указан, используется 25565.
+            </p>
+            <p class="small ely-status span-2" id="serverModalError" hidden></p>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" id="serverCancelBtn">Отмена</button>
+          <button type="button" class="btn primary" id="serverSaveBtn">Сохранить</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Просмотр скриншота ============================== -->
+    <div class="modal-backdrop screenshot-modal-backdrop" id="screenshotModal" hidden>
+      <div class="screenshot-lightbox" role="dialog" aria-modal="true" aria-labelledby="screenshotModalTitle">
+        <div class="screenshot-lightbox-head">
+          <div class="screenshot-lightbox-title">
+            <h2 id="screenshotModalTitle">Скриншот</h2>
+            <p class="muted small" id="screenshotModalMeta"></p>
+          </div>
+          <button type="button" class="icon-btn" id="screenshotModalCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="screenshot-lightbox-img">
+          <img id="screenshotModalImg" alt="Скриншот из Minecraft" />
+        </div>
+        <div class="screenshot-lightbox-foot">
+          <button type="button" class="btn ghost small" id="screenshotModalFolderBtn">
+            📂 Папка скриншотов
+          </button>
+          <button type="button" class="btn ghost-danger small" id="screenshotModalDeleteBtn">
+            Удалить
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Командная палитра (Ctrl+K) ============================== -->
+    <div class="modal-backdrop palette-backdrop" id="commandPalette" hidden>
+      <div class="modal-card palette-card" role="dialog" aria-modal="true" aria-label="Командная палитра">
+        <div class="palette-input-row">
+          <span class="palette-icon" aria-hidden="true">⌘</span>
+          <input
+            type="text"
+            class="palette-input"
+            id="paletteInput"
+            placeholder="Команда или раздел…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <kbd class="palette-kbd">Esc</kbd>
+        </div>
+        <div class="palette-results" id="paletteResults" role="listbox" aria-label="Команды"></div>
+        <div class="palette-foot muted small" id="paletteHint">
+          ↑↓ — выбор · Enter — выполнить · Ctrl+K — открыть палитру
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Мастер первого запуска ============================== -->
+    <div class="modal-backdrop onboarding-backdrop" id="onboardingModal" hidden>
+      <div class="modal-card onboarding-card" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
+        <div class="onboarding-top">
+          <div class="onboarding-dots" id="onboardingDots" aria-hidden="true"></div>
+          <button type="button" class="btn ghost small" id="onboardingSkipBtn">Пропустить</button>
+        </div>
+        <div class="onboarding-body">
+          <div class="onboarding-mark" id="onboardingMark" aria-hidden="true">V</div>
+          <h2 id="onboardingTitle">Добро пожаловать</h2>
+          <p class="muted" id="onboardingText"></p>
+          <div id="onboardingContent" class="onboarding-content"></div>
+        </div>
+        <div class="modal-foot onboarding-foot">
+          <button type="button" class="btn ghost" id="onboardingBackBtn" hidden>Назад</button>
+          <span class="onboarding-spacer"></span>
+          <button type="button" class="btn primary" id="onboardingNextBtn">Далее</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Просмотр лога / краша ============================== -->
+    <div class="modal-backdrop" id="logModal" hidden>
+      <div class="modal-card log-modal-card" role="dialog" aria-modal="true" aria-labelledby="logModalTitle">
+        <div class="modal-head">
+          <div class="log-modal-head-text">
+            <h2 id="logModalTitle">Лог</h2>
+            <p class="muted small" id="logModalMeta"></p>
+          </div>
+          <button type="button" class="icon-btn" id="logModalCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="notice info log-modal-advice" id="logModalAdvice" hidden></div>
+          <pre class="log-modal-text" id="logModalText" tabindex="0"></pre>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost small" id="logModalCopyBtn">📋 Скопировать текст</button>
+          <button type="button" class="btn primary" id="logModalOkBtn">Закрыть</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Внутренний диалог (подтверждение / ввод) ============================== -->
+    <div class="modal-backdrop dialog-backdrop" id="dialogModal" hidden>
+      <div class="modal-card dialog-card" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+        <div class="modal-head">
+          <h2 id="dialogTitle">Подтверждение</h2>
+        </div>
+        <div class="modal-body">
+          <p class="dialog-message" id="dialogMessage"></p>
+          <input type="text" class="input" id="dialogInput" maxlength="60" autocomplete="off" hidden />
+          <p class="hint error" id="dialogError" hidden></p>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn ghost" id="dialogCancelBtn">Отмена</button>
+          <button type="button" class="btn primary" id="dialogOkBtn">ОК</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="context-menu" id="buildContextMenu" hidden></div>
+
+    <!-- ============================== Баннер доступного обновления ============================== -->
+    <div class="update-banner" id="updateBanner" role="status" hidden>
+      <div class="update-banner-icon" aria-hidden="true">⬆️</div>
+      <div class="update-banner-text">
+        <strong id="updateBannerTitle">Доступно обновление</strong>
+        <span class="muted small" id="updateBannerText"></span>
+      </div>
+      <button type="button" class="btn primary small" id="updateBannerInstallBtn">Установить</button>
+      <button type="button" class="btn ghost small" id="updateBannerDismissBtn">Позже</button>
+    </div>
+
+    <div class="toast" id="toast" hidden></div>
+
+    <script src="theme.js" defer></script>
+    <script src="renderer.js" defer></script>
+  </body>
+</html>

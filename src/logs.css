@@ -1,0 +1,521 @@
+/* ==========================================================================
+   Vibauncher — окно логов (Material You)
+   Цвета, радиусы, масштаб шрифта и плотность приходят из theme.js через
+   CSS-переменные --md-* и data-атрибуты на <html>.
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+@font-face {
+  font-family: "Ndot55";
+  src: url("fonts/Ndot55-Regular.otf") format("opentype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Ndot57";
+  src: url("fonts/Ndot57-Regular.otf") format("opentype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Viba Rubik";
+  src: url("fonts/Rubik.ttf") format("truetype");
+  font-weight: 300 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Viba JetBrains Mono";
+  src: url("fonts/JetBrainsMono.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Viba Press Start";
+  src: url("fonts/PressStart2P.ttf") format("truetype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Viba Doto";
+  src: url("fonts/Doto.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  --logs-mono: "Viba JetBrains Mono", "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+  --logs-font: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  --logs-ease: cubic-bezier(0.2, 0, 0, 1);
+  --logs-gap: 12px;
+  --logs-line-pad-y: 4px;
+  --logs-line-pad-x: 14px;
+}
+
+html[data-density="compact"] {
+  --logs-gap: 8px;
+  --logs-line-pad-y: 2px;
+  --logs-line-pad-x: 10px;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--md-surface);
+  color: var(--md-on-surface);
+  font-family: var(--font, var(--logs-font));
+  font-size: calc(15.5px * var(--font-scale, 1));
+  font-weight: 500;
+  line-height: 1.45;
+  accent-color: var(--md-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-bg="tonal"] body {
+  background:
+    radial-gradient(115vmax 85vmax at 100% -5%, color-mix(in srgb, var(--md-primary-container) 74%, transparent), transparent 62%),
+    radial-gradient(100vmax 80vmax at -5% 105%, color-mix(in srgb, var(--md-tertiary-container) 58%, transparent), transparent 60%),
+    var(--md-surface);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+}
+
+html[data-bg="gradient"] body {
+  background:
+    radial-gradient(110vmax 90vmax at 100% -5%, color-mix(in srgb, var(--md-primary) 32%, transparent), transparent 64%),
+    radial-gradient(100vmax 85vmax at 0% 105%, color-mix(in srgb, var(--md-tertiary) 30%, transparent), transparent 62%),
+    var(--md-surface);
+  background-attachment: fixed;
+  background-repeat: no-repeat;
+}
+
+html[data-bg="plain"] body {
+  background: var(--md-surface-low);
+}
+
+html[data-nothing="on"] body {
+  background: #000;
+}
+
+html[data-font="pixel"] body {
+  font-size: calc(11px * var(--font-scale, 1));
+}
+
+html[data-font="nothing"] body,
+html[data-font="nothing57"] body {
+  letter-spacing: 0.03em;
+}
+
+html[data-nothing="on"] ::selection {
+  background: #fff;
+  color: #000;
+}
+
+/* --------------------------------------------------------------------------
+   Шапка
+   -------------------------------------------------------------------------- */
+.logs-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 18px;
+  background: color-mix(in srgb, var(--md-surface-container) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(1.2);
+  border-bottom: 1px solid var(--md-outline-variant);
+}
+
+.logs-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.logs-dot {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--md-outline);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--md-outline) 18%, transparent);
+  transition: background 0.2s var(--logs-ease), box-shadow 0.2s var(--logs-ease);
+}
+
+.logs-dot.running {
+  background: var(--md-primary);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--md-primary) 22%, transparent);
+  animation: logsPulse 1.6s ease-in-out infinite;
+}
+
+.logs-dot.ok {
+  background: var(--md-success);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--md-success) 22%, transparent);
+}
+
+.logs-dot.error {
+  background: var(--md-error);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--md-error) 22%, transparent);
+}
+
+@keyframes logsPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.72;
+  }
+}
+
+html[data-animations="off"] .logs-dot.running {
+  animation: none;
+}
+
+.logs-title-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.2;
+}
+
+.logs-title-text strong {
+  font-size: 0.98em;
+  font-weight: 650;
+  letter-spacing: 0.1px;
+  color: var(--md-on-surface);
+}
+
+.logs-status {
+  margin-top: 2px;
+  font-size: 0.8em;
+  color: var(--md-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logs-status.error {
+  color: var(--md-error);
+  font-weight: 600;
+}
+
+.logs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* --------------------------------------------------------------------------
+   Поля и кнопки
+   -------------------------------------------------------------------------- */
+.logs-input {
+  width: 220px;
+  max-width: 44vw;
+  min-height: 38px;
+  padding: 8px 16px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
+  background: var(--md-surface-high);
+  color: var(--md-on-surface);
+  font: inherit;
+  font-size: 0.88em;
+  outline: none;
+  transition: border-color 0.16s, background 0.16s, box-shadow 0.16s;
+}
+
+.logs-input::placeholder {
+  color: var(--md-on-surface-variant);
+  opacity: 0.85;
+}
+
+.logs-input:hover {
+  background: var(--md-surface-highest);
+}
+
+.logs-input:focus {
+  border-color: var(--md-primary);
+  background: var(--md-surface-lowest);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-primary) 18%, transparent);
+}
+
+.logs-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-surface-high) 70%, transparent);
+  color: var(--md-on-surface-variant);
+  font-size: 0.84em;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.16s;
+}
+
+.logs-check:hover {
+  background: var(--md-surface-high);
+}
+
+.logs-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.logs-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 8px 18px;
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--md-primary);
+  font: inherit;
+  font-size: 0.86em;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.16s, border-color 0.16s, color 0.16s, transform 0.1s;
+}
+
+.logs-btn:hover {
+  background: color-mix(in srgb, var(--md-primary) 9%, transparent);
+  border-color: color-mix(in srgb, var(--md-primary) 40%, var(--md-outline-variant));
+}
+
+.logs-btn:active {
+  transform: scale(0.97);
+  background: color-mix(in srgb, var(--md-primary) 16%, transparent);
+}
+
+.logs-btn:focus-visible,
+.logs-input:focus-visible,
+.logs-view:focus-visible {
+  outline: 2px solid var(--md-primary);
+  outline-offset: 2px;
+}
+
+.logs-btn.small {
+  min-height: 32px;
+  padding: 5px 14px;
+  font-size: 0.8em;
+}
+
+/* --------------------------------------------------------------------------
+   Область логов
+   -------------------------------------------------------------------------- */
+.logs-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 12px 14px 0;
+  overflow: auto;
+  border-radius: calc(var(--md-radius, 20px) * 0.9);
+  border: 1px solid var(--md-outline-variant);
+  background: var(--md-surface-lowest);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+  scroll-behavior: smooth;
+  outline: none;
+}
+
+html[data-bg="plain"] .logs-view {
+  background: var(--md-surface-lowest);
+}
+
+.logs-lines {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0;
+}
+
+.log-line {
+  padding: var(--logs-line-pad-y) var(--logs-line-pad-x);
+  border-left: 3px solid transparent;
+  color: var(--md-on-surface);
+  font-family: var(--logs-mono);
+  font-size: calc(13.5px * var(--font-scale, 1));
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  transition: background 0.12s;
+}
+
+.log-line:hover {
+  background: color-mix(in srgb, var(--md-on-surface) 4%, transparent);
+}
+
+.log-line.error {
+  border-left-color: var(--md-error);
+  background: color-mix(in srgb, var(--md-error-container) 46%, transparent);
+  color: var(--md-on-error-container);
+}
+
+.log-line.warn {
+  border-left-color: var(--md-warning);
+  background: color-mix(in srgb, var(--md-warning-container) 40%, transparent);
+  color: var(--md-on-warning-container);
+}
+
+.log-line.info {
+  border-left-color: var(--md-primary);
+  color: var(--md-primary);
+}
+
+.log-line.crash {
+  border-left-color: var(--md-error);
+  background: var(--md-error-container);
+  color: var(--md-on-error-container);
+  font-weight: 600;
+}
+
+.logs-empty {
+  margin: 0 auto;
+  padding: 64px 24px;
+  max-width: 460px;
+  text-align: center;
+  color: var(--md-on-surface-variant);
+  font-size: 0.92em;
+  line-height: 1.55;
+}
+
+/* --------------------------------------------------------------------------
+   Подвал
+   -------------------------------------------------------------------------- */
+.logs-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 20px 12px;
+  color: var(--md-on-surface-variant);
+  font-size: 0.82em;
+}
+
+#logsCount {
+  font-weight: 600;
+  color: var(--md-on-surface);
+  white-space: nowrap;
+}
+
+.logs-filter-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logs-foot .logs-btn {
+  border-color: transparent;
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+}
+
+.logs-foot .logs-btn:hover {
+  background: color-mix(in srgb, var(--md-secondary-container) 80%, var(--md-primary) 20%);
+  border-color: transparent;
+}
+
+/* --------------------------------------------------------------------------
+   Скроллбар
+   -------------------------------------------------------------------------- */
+.logs-view::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.logs-view::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.logs-view::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-on-surface-variant) 34%, transparent);
+  background-clip: padding-box;
+}
+
+.logs-view::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--md-on-surface-variant) 58%, transparent);
+  background-clip: padding-box;
+}
+
+/* --------------------------------------------------------------------------
+   Высокий контраст / адаптивность
+   -------------------------------------------------------------------------- */
+html[data-contrast="high"] .logs-head,
+html[data-contrast="high"] .logs-view,
+html[data-contrast="high"] .logs-input,
+html[data-contrast="high"] .logs-btn {
+  border-color: var(--md-on-surface);
+}
+
+html[data-contrast="high"] .logs-input {
+  border-style: solid;
+}
+
+html[data-animations="off"] *,
+html[data-animations="off"] *::before,
+html[data-animations="off"] *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+@media (max-width: 760px) {
+  .logs-input {
+    width: 160px;
+  }
+
+  .logs-head {
+    padding: 10px 12px;
+  }
+
+  .logs-view {
+    margin: 10px 10px 0;
+  }
+
+  .logs-foot {
+    padding: 8px 14px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logs-dot.running {
+    animation: none;
+  }
+
+  .logs-view {
+    scroll-behavior: auto;
+  }
+}
