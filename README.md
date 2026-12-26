@@ -71,9 +71,3 @@ node --check src/renderer.js
 node --check src/theme.js
 node --check src/logs.js
 ```
-
-## 🚀 Релизы
-
-Релиз запускается тегом `vX.Y.Z` (например, `v0.14.0`): GitHub Actions собирает подписанный установщик, файл подписи `.sig` и `latest.json`, а установленные версии предлагают обновление автоматически. Для сборки нужны секреты репозитория `TAURI_SIGNING_PRIVATE_KEY` и `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
-
-Текущая версия — **0.14.0**.
