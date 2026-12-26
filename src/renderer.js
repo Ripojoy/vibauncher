@@ -10572,7 +10572,7 @@ let updateProgressUnlisten = null;
 function updateCurrentVersionText() {
   const tag = $('versionTag') && $('versionTag').textContent;
   if (tag) return String(tag).trim().replace(/^v/i, '');
-  return ($('readmeVersion') && $('readmeVersion').textContent) || '0.9.0';
+  return ($('readmeVersion') && $('readmeVersion').textContent) || '0.10.0';
 }
 
 function setUpdateStatus(kind, text) {
@@ -10804,8 +10804,8 @@ async function applyAppVersion() {
       version = await appApi.getVersion();
     }
   } catch (_) {}
-  version = String(version || '0.9.0').trim().replace(/^v/i, '');
-  if (!version) version = '0.9.0';
+  version = String(version || '0.10.0').trim().replace(/^v/i, '');
+  if (!version) version = '0.10.0';
   const tag = $('versionTag');
   if (tag) tag.textContent = `v${version}`;
   const readme = $('readmeVersion');
