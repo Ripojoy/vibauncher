@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Vibauncher",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "identifier": "com.user.vibauncher",
   "build": {
     "frontendDist": "../src"
