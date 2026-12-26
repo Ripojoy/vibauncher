@@ -46,7 +46,7 @@ const settingsDefaults = Theme ? Theme.DEFAULTS : {
   elybySkins: true, closeToTray: true, onboarded: false, backgroundPreset: 'none',
   backgroundDim: 18, backgroundBlur: 0,
   autoBackupBeforeLaunch: false, autoBackupScope: 'light', backupKeep: 5,
-  compatCheckBeforeLaunch: false,
+  compatCheckBeforeLaunch: false, hideToTrayWhileGameRunning: false,
   gameDir: '',
 };
 let currentSessionProvider = '';
@@ -707,6 +707,7 @@ function setView(view) {
   if (view === 'builds') refreshBuildsView();
   if (view === 'stats') loadStatsView();
   if (view === 'settings') refreshStorageCard();
+  if (view === 'network') renderNetworkView();
 }
 
 function openGlobalContent() {
@@ -758,6 +759,45 @@ function resetElyForm(clearFields = false) {
 // ---------------------------------------------------------------------------
 let savedAccountsState = [];
 let savedAccountsSeq = 0;
+let accountAddMode = false;
+let lastAccountSession = { loggedIn: false };
+
+function updateAccountAddUi() {
+  if ($('addAccountBtn')) $('addAccountBtn').hidden = accountAddMode;
+  if ($('cancelAccountAddBtn')) $('cancelAccountAddBtn').hidden = !accountAddMode;
+  if ($('accountAddNote')) $('accountAddNote').hidden = !accountAddMode;
+  if (accountAddMode) {
+    if ($('loginArea')) $('loginArea').hidden = false;
+    if ($('accountLoggedIn')) $('accountLoggedIn').hidden = true;
+  }
+}
+
+function startAccountAdd() {
+  accountAddMode = true;
+  resetElyForm(true);
+  if ($('accountStatus')) {
+    $('accountStatus').textContent = 'Выберите способ входа для нового аккаунта.';
+  }
+  if ($('loginBtn')) {
+    $('loginBtn').disabled = false;
+    $('loginBtn').textContent = 'Войти через Microsoft';
+  }
+  if ($('offlineName')) $('offlineName').value = '';
+  updateAccountAddUi();
+}
+
+function cancelAccountAdd() {
+  accountAddMode = false;
+  resetElyForm(true);
+  renderSession(lastAccountSession);
+}
+
+function finishAccountAdd(session) {
+  accountAddMode = false;
+  resetElyForm(true);
+  renderSession(session);
+  toast('Аккаунт добавлен и активирован. Прежний аккаунт сохранён в списке.', 'success');
+}
 
 function savedAccountProviderLabel(provider) {
   if (provider === 'elyby') return 'Ely.by';
@@ -896,17 +936,23 @@ function openAccountModal() {
     modal.hidden = false;
     navRegisterModal('accountModal', () => openAccountModal());
   }
+  accountAddMode = false;
   resetElyForm(false);
+  updateAccountAddUi();
   loadSavedAccounts();
 }
 function closeAccountModal() {
   const modal = $('accountModal');
   if (modal) modal.hidden = true;
   navNotifyModalClosed('accountModal');
+  accountAddMode = false;
   resetElyForm(true);
+  updateAccountAddUi();
 }
 
 $('sideAccount').addEventListener('click', () => openAccountModal());
+if ($('addAccountBtn')) $('addAccountBtn').addEventListener('click', startAccountAdd);
+if ($('cancelAccountAddBtn')) $('cancelAccountAddBtn').addEventListener('click', cancelAccountAdd);
 if ($('closeAccountModalBtn')) $('closeAccountModalBtn').addEventListener('click', closeAccountModal);
 if ($('accountModal')) {
   $('accountModal').addEventListener('mousedown', (e) => {
@@ -981,6 +1027,10 @@ function renderSession(session) {
     $('offlineRow').hidden = false;
   }
   renderElySkinsHint();
+  lastAccountSession = ok
+    ? { ...session, loggedIn: true }
+    : { loggedIn: false, error: errMsg };
+  updateAccountAddUi();
   updatePlayState();
   loadSavedAccounts();
 }
@@ -1005,8 +1055,26 @@ $('loginBtn').addEventListener('click', async () => {
   $('loginBtn').textContent = 'Откроется окно Microsoft…';
   $('accountStatus').textContent = 'Завершите вход в открывшемся окне Microsoft.';
   try {
-    renderSession(await invoke('login_microsoft'));
+    const res = await invoke('login_microsoft');
+    if (accountAddMode) {
+      if (res && res.loggedIn) {
+        finishAccountAdd(res);
+        return;
+      }
+      $('loginBtn').disabled = false;
+      $('loginBtn').textContent = 'Войти через Microsoft';
+      $('accountStatus').textContent =
+        (res && res.error) || 'Не удалось войти через Microsoft.';
+      return;
+    }
+    renderSession(res);
   } catch (err) {
+    if (accountAddMode) {
+      $('loginBtn').disabled = false;
+      $('loginBtn').textContent = 'Войти через Microsoft';
+      $('accountStatus').textContent = errorText(err);
+      return;
+    }
     renderSession({ loggedIn: false, error: errorText(err) });
   }
 });
@@ -1014,8 +1082,22 @@ $('loginBtn').addEventListener('click', async () => {
 $('offlineBtn').addEventListener('click', async () => {
   const username = $('offlineName').value.trim();
   try {
-    renderSession(await invoke('offline_login', { username }));
+    const res = await invoke('offline_login', { username });
+    if (accountAddMode) {
+      if (res && res.loggedIn) {
+        finishAccountAdd(res);
+        return;
+      }
+      $('accountStatus').textContent =
+        (res && res.error) || 'Не удалось войти в офлайн-режиме.';
+      return;
+    }
+    renderSession(res);
   } catch (err) {
+    if (accountAddMode) {
+      $('accountStatus').textContent = errorText(err);
+      return;
+    }
     renderSession({ loggedIn: false, error: errorText(err) });
   }
 });
@@ -1058,6 +1140,10 @@ async function submitElyLogin(twoFactorCode) {
     });
     const status = (res && res.status) || 'error';
     if (status === 'ok' && res.session) {
+      if (accountAddMode) {
+        finishAccountAdd(res.session);
+        return;
+      }
       resetElyForm(true);
       renderSession(res.session);
       toast('Вход выполнен через Ely.by.');
@@ -1113,7 +1199,7 @@ $('logoutBtn').addEventListener('click', async () => {
   try {
     resetElyForm(true);
     renderSession(await invoke('logout'));
-    toast('Вы вышли из аккаунта.');
+    toast('Вы вышли из аккаунта. Он остался в списке сохранённых — удалить можно через ✕.');
   } catch (err) {
     renderSession({ loggedIn: false, error: errorText(err) });
   }
@@ -1429,6 +1515,17 @@ function onActiveProfileChanged() {
   }
   if (currentView === 'builds') refreshBuildsView();
   if (currentView === 'settings') refreshStorageCard();
+  if (currentView === 'network') {
+    if (
+      networkViewState.profileId &&
+      !profilesState.profiles.some((p) => p.id === networkViewState.profileId)
+    ) {
+      networkViewState.profileId = null;
+    }
+    networkViewState.loaded = false;
+    networkViewState.loadedKey = '';
+    renderNetworkView();
+  }
 }
 
 $('profileSelect').addEventListener('change', async () => {
@@ -2146,11 +2243,13 @@ async function playGame(quickPlay = null) {
       hideLaunchProgress();
       $('status').textContent = 'Игра запущена.';
       $('status').className = 'status-line ok';
+      startLanPortPolling(runningProfileId);
       renderBuildsView();
     } else {
       playBusy = false;
       gameRunning = false;
       runningProfileId = null;
+      stopLanPortPolling();
       const msg = (result && result.error) || 'неизвестная ошибка';
       hideLaunchProgress();
       $('status').textContent = `Не удалось запустить: ${msg}`;
@@ -2163,6 +2262,7 @@ async function playGame(quickPlay = null) {
     playBusy = false;
     gameRunning = false;
     runningProfileId = null;
+    stopLanPortPolling();
     hideLaunchProgress();
     $('status').textContent = `Не удалось запустить: ${errorText(err)}`;
     $('status').className = 'status-line error';
@@ -2276,6 +2376,9 @@ function renderSettings() {
   $('setAnimations').checked = !!settingsState.animations;
   if ($('setHighContrast')) $('setHighContrast').checked = !!settingsState.highContrast;
   if ($('setCompatCheck')) $('setCompatCheck').checked = !!settingsState.compatCheckBeforeLaunch;
+  if ($('setHideToTrayGame')) {
+    $('setHideToTrayGame').checked = !!settingsState.hideToTrayWhileGameRunning;
+  }
   const autoBackupChecks = document.querySelectorAll('.backup-auto-checkbox');
   autoBackupChecks.forEach((el) => {
     el.checked = !!settingsState.autoBackupBeforeLaunch;
@@ -2462,6 +2565,7 @@ for (const [id, key] of [
   ['setAnimations', 'animations'],
   ['setHighContrast', 'highContrast'],
   ['setCompatCheck', 'compatCheckBeforeLaunch'],
+  ['setHideToTrayGame', 'hideToTrayWhileGameRunning'],
 ]) {
   $(id).addEventListener('change', () => {
     persistSettings({ [key]: $(id).checked });
@@ -6897,6 +7001,493 @@ function buildNetworkTab(profile, st) {
   return frag;
 }
 
+// --- Standalone «Сетевая игра» view ----------------------------------------
+const networkViewState = {
+  profileId: null,
+  loading: false,
+  loaded: false,
+  loadedKey: '',
+  error: null,
+  data: null,
+  ui: { port: '', busy: false, detectBusy: false, opened: null, actionError: null },
+  seq: 0,
+  detectedPort: null,
+  notifiedPort: null,
+};
+
+function networkSelectedProfile() {
+  const list = profilesState.profiles || [];
+  if (networkViewState.profileId) {
+    const found = list.find((p) => p.id === networkViewState.profileId);
+    if (found) return found;
+  }
+  const active = activeProfile();
+  networkViewState.profileId = active ? active.id : null;
+  return active;
+}
+
+function syncNetworkProfileSelect() {
+  const select = $('networkProfileSelect');
+  if (!select) return;
+  const list = profilesState.profiles || [];
+  const selected = networkViewState.profileId || (activeProfile() && activeProfile().id) || '';
+  select.innerHTML = '';
+  if (!list.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Нет сборок';
+    select.appendChild(opt);
+    select.disabled = true;
+    return;
+  }
+  select.disabled = false;
+  for (const p of list) {
+    const opt = document.createElement('option');
+    opt.value = p.id;
+    opt.textContent = `${p.name || 'Сборка'}${
+      p.id === profilesState.activeId ? ' (активна)' : ''
+    }`;
+    select.appendChild(opt);
+  }
+  select.value = selected;
+}
+
+function updateNetworkPortBadge(port) {
+  let p = Number(port);
+  if (!Number.isInteger(p) || p < 1024 || p > 65535) p = 0;
+  const badge = $('networkPortBadge');
+  const navBadge = $('navNetworkBadge');
+  if (badge) {
+    badge.hidden = !p;
+    badge.textContent = p ? `Порт ${p}` : '';
+  }
+  if (navBadge) {
+    navBadge.hidden = !p;
+    navBadge.textContent = p ? String(p) : '';
+  }
+}
+
+function networkKnownPort() {
+  if (networkViewState.detectedPort) return networkViewState.detectedPort;
+  const mapped = (networkViewState.data && networkViewState.data.mappedPorts) || [];
+  return mapped.length ? mapped[0].port : 0;
+}
+
+async function loadNetworkView(force = false) {
+  const profile = networkSelectedProfile();
+  if (!profile) {
+    networkViewState.loaded = true;
+    networkViewState.data = null;
+    renderNetworkView();
+    return;
+  }
+  if (networkViewState.loading) return;
+  if (!force && networkViewState.loaded && networkViewState.loadedKey === profile.id) {
+    renderNetworkView();
+    return;
+  }
+  const seq = ++networkViewState.seq;
+  networkViewState.loading = true;
+  networkViewState.error = null;
+  renderNetworkView();
+  try {
+    const data = await invoke('network_status');
+    if (seq !== networkViewState.seq) return;
+    networkViewState.data = data || {};
+    networkViewState.loaded = true;
+    networkViewState.loadedKey = profile.id;
+  } catch (err) {
+    if (seq !== networkViewState.seq) return;
+    networkViewState.error = errorText(err);
+    networkViewState.data = null;
+    networkViewState.loaded = true;
+    networkViewState.loadedKey = profile.id;
+  } finally {
+    if (seq === networkViewState.seq) {
+      networkViewState.loading = false;
+      if (currentView === 'network') renderNetworkView();
+    }
+  }
+}
+
+function buildNetworkViewMappingRow(profile, mapping, ui) {
+  const row = document.createElement('div');
+  row.className = 'server-item network-mapping';
+  const info = document.createElement('div');
+  info.className = 'network-mapping-info';
+  const address = document.createElement('div');
+  address.className = 'network-address';
+  address.textContent = mapping.publicAddress || '';
+  info.appendChild(address);
+  const sub = document.createElement('div');
+  sub.className = 'muted small';
+  sub.textContent = `TCP-порт ${mapping.port} → ${mapping.internalIp}:${mapping.port}`;
+  info.appendChild(sub);
+  row.appendChild(info);
+
+  const actions = document.createElement('div');
+  actions.className = 'row-actions';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'btn small tonal';
+  copy.textContent = '📋 Копировать';
+  copy.disabled = !mapping.publicAddress || ui.busy;
+  copy.addEventListener('click', () => {
+    copyToClipboard(mapping.publicAddress, 'Адрес для друга скопирован.');
+  });
+  actions.appendChild(copy);
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'btn small ghost-danger';
+  close.textContent = 'Закрыть';
+  close.title = 'Снять правило проброса порта на роутере';
+  close.disabled = ui.busy;
+  close.addEventListener('click', async () => {
+    if (ui.busy) return;
+    ui.busy = true;
+    ui.actionError = null;
+    renderNetworkView();
+    try {
+      await invoke('close_lan_port', { port: mapping.port });
+      if (networkViewState.data && Array.isArray(networkViewState.data.mappedPorts)) {
+        networkViewState.data.mappedPorts = networkViewState.data.mappedPorts.filter(
+          (p) => p.port !== mapping.port
+        );
+      }
+      if (ui.opened && ui.opened.port === mapping.port) ui.opened = null;
+      if (networkViewState.detectedPort === mapping.port) {
+        networkViewState.detectedPort = null;
+      }
+      updateNetworkPortBadge(networkKnownPort());
+      toast(`Доступ к порту ${mapping.port} закрыт.`);
+    } catch (err) {
+      ui.actionError = errorText(err);
+    } finally {
+      ui.busy = false;
+      renderNetworkView();
+    }
+  });
+  actions.appendChild(close);
+  row.appendChild(actions);
+  return row;
+}
+
+function renderNetworkView() {
+  const body = $('networkViewBody');
+  if (!body) return;
+  syncNetworkProfileSelect();
+  const profile = networkSelectedProfile();
+  const st = networkViewState;
+  const ui = st.ui;
+  const frag = document.createDocumentFragment();
+  body.innerHTML = '';
+
+  if (!profile) {
+    const box = document.createElement('div');
+    box.className = 'card network-view-placeholder';
+    const p = document.createElement('p');
+    p.className = 'muted small';
+    p.textContent =
+      'Сначала создайте сборку в разделе «Сборки» — здесь появится статус локальной сети, порт и управление доступом.';
+    box.appendChild(p);
+    frag.appendChild(box);
+    body.appendChild(frag);
+    updateNetworkPortBadge(networkKnownPort());
+    return;
+  }
+
+  const data = st.data || {};
+  const mapped = Array.isArray(data.mappedPorts) ? data.mappedPorts : [];
+
+  const bar = document.createElement('div');
+  bar.className = 'network-view-bar';
+  const refresh = document.createElement('button');
+  refresh.type = 'button';
+  refresh.className = 'btn small tonal';
+  refresh.textContent = st.loading || ui.detectBusy ? 'Проверка…' : '🔄 Проверить сеть';
+  refresh.disabled = st.loading || ui.busy;
+  refresh.addEventListener('click', () => loadNetworkView(true));
+  bar.appendChild(refresh);
+  if (mapped.length) {
+    const closeAll = document.createElement('button');
+    closeAll.type = 'button';
+    closeAll.className = 'btn small ghost-danger';
+    closeAll.textContent = 'Закрыть все порты';
+    closeAll.disabled = ui.busy;
+    closeAll.addEventListener('click', async () => {
+      if (ui.busy) return;
+      ui.busy = true;
+      ui.actionError = null;
+      renderNetworkView();
+      try {
+        await invoke('close_all_lan_ports');
+        if (st.data) st.data.mappedPorts = [];
+        ui.opened = null;
+        st.detectedPort = null;
+        updateNetworkPortBadge(0);
+        toast('Все правила проброса портов закрыты.');
+      } catch (err) {
+        ui.actionError = errorText(err);
+      } finally {
+        ui.busy = false;
+        renderNetworkView();
+      }
+    });
+    bar.appendChild(closeAll);
+  }
+  frag.appendChild(bar);
+
+  const hint = document.createElement('p');
+  hint.className = 'notice info small network-view-hint';
+  hint.textContent = `Сборка «${profile.name || 'Сборка'}»: откройте мир в Minecraft (Esc → «Открыть для сети»), затем нажмите «Определить порт» или введите порт из чата вручную. Лаунчер попросит роутер открыть TCP-порт по UPnP — друг подключится по адресу «Сетевая игра → Добавить сервер». Пока игра запущена, лаунчер сам проверяет лог и подставляет порт.`;
+  frag.appendChild(hint);
+
+  if (st.error) {
+    const errBox = document.createElement('div');
+    errBox.className = 'notice error build-extra-error';
+    errBox.textContent = st.error;
+    frag.appendChild(errBox);
+    body.appendChild(frag);
+    return;
+  }
+  if (!st.loaded && st.loading) {
+    const ph = document.createElement('div');
+    ph.className = 'notice info';
+    ph.textContent = 'Проверка сети и UPnP-роутера…';
+    frag.appendChild(ph);
+    body.appendChild(frag);
+    return;
+  }
+
+  const status = document.createElement('div');
+  status.className = `notice network-status ${data.upnpAvailable ? 'info' : 'warn'}`;
+  const statusTitle = document.createElement('div');
+  statusTitle.className = 'network-status-title';
+  statusTitle.textContent = data.upnpAvailable ? 'UPnP-роутер найден' : 'UPnP-роутер не найден';
+  status.appendChild(statusTitle);
+  const facts = [
+    ['Локальный IP', data.localIp || '—'],
+    ['Внешний IP', data.externalIp || '—'],
+    ['Шлюз UPnP', data.gateway || '—'],
+  ];
+  const grid = document.createElement('div');
+  grid.className = 'network-facts';
+  for (const [label, value] of facts) {
+    const item = document.createElement('div');
+    item.className = 'network-fact';
+    const k = document.createElement('span');
+    k.className = 'network-fact-label';
+    k.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'network-fact-value';
+    v.textContent = value;
+    item.appendChild(k);
+    item.appendChild(v);
+    grid.appendChild(item);
+  }
+  status.appendChild(grid);
+  frag.appendChild(status);
+
+  if (data.error) {
+    const errBox = document.createElement('div');
+    errBox.className = 'notice warn build-extra-error network-data-error';
+    errBox.textContent = data.error;
+    frag.appendChild(errBox);
+  }
+  if (data.warning) {
+    const warnBox = document.createElement('div');
+    warnBox.className = 'notice warn build-extra-error network-data-error';
+    warnBox.textContent = data.warning;
+    frag.appendChild(warnBox);
+  }
+  if (ui.actionError) {
+    const box = document.createElement('div');
+    box.className = 'notice error build-extra-error network-action-error';
+    box.textContent = ui.actionError;
+    frag.appendChild(box);
+  }
+
+  if (mapped.length) {
+    const list = document.createElement('div');
+    list.className = 'server-list network-list';
+    for (const mapping of mapped) {
+      list.appendChild(buildNetworkViewMappingRow(profile, mapping, ui));
+    }
+    frag.appendChild(list);
+  }
+
+  const form = document.createElement('div');
+  form.className = 'network-form';
+  const field = document.createElement('label');
+  field.className = 'field network-port-field';
+  const fieldLabel = document.createElement('span');
+  fieldLabel.className = 'field-label';
+  fieldLabel.textContent = 'Порт для проброса (TCP)';
+  field.appendChild(fieldLabel);
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.className = 'input';
+  input.min = '1024';
+  input.max = '65535';
+  input.placeholder = '25565';
+  input.value = ui.port || '';
+  input.disabled = ui.busy || ui.detectBusy;
+  input.addEventListener('input', () => {
+    ui.port = input.value;
+  });
+  field.appendChild(input);
+  form.appendChild(field);
+
+  const detectBtn = document.createElement('button');
+  detectBtn.type = 'button';
+  detectBtn.className = 'btn small tonal';
+  detectBtn.textContent = ui.detectBusy ? 'Поиск в логе…' : '🔎 Определить порт';
+  detectBtn.title = 'Найти «Local game hosted on port …» в logs/latest.log этой сборки';
+  detectBtn.disabled = ui.busy || ui.detectBusy;
+  detectBtn.addEventListener('click', async () => {
+    if (ui.detectBusy || ui.busy) return;
+    ui.detectBusy = true;
+    ui.actionError = null;
+    renderNetworkView();
+    try {
+      const port = await invoke('detect_lan_port', { profileId: profile.id });
+      if (port) {
+        ui.port = String(port);
+        st.detectedPort = Number(port);
+        updateNetworkPortBadge(st.detectedPort);
+        toast(`Порт из лога Minecraft: ${port}.`);
+      } else {
+        ui.actionError =
+          'В последнем логе Minecraft не найден открытый для сети мир. Откройте мир в игре (Esc → «Открыть для сети») и нажмите «Определить порт» ещё раз.';
+      }
+    } catch (err) {
+      ui.actionError = errorText(err);
+    } finally {
+      ui.detectBusy = false;
+      renderNetworkView();
+    }
+  });
+  form.appendChild(detectBtn);
+
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'btn small primary';
+  openBtn.textContent = ui.busy ? 'Открываю порт…' : '📡 Открыть доступ';
+  openBtn.disabled = ui.busy || ui.detectBusy;
+  openBtn.addEventListener('click', async () => {
+    if (ui.busy || ui.detectBusy) return;
+    const port = Number(ui.port);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      ui.actionError = 'Укажите порт от 1024 до 65535 (например, 25565 или порт из чата Minecraft).';
+      renderNetworkView();
+      return;
+    }
+    ui.busy = true;
+    ui.actionError = null;
+    renderNetworkView();
+    try {
+      const res = await invoke('open_lan_port', { port });
+      ui.opened = res;
+      if (!st.data) st.data = {};
+      if (!Array.isArray(st.data.mappedPorts)) st.data.mappedPorts = [];
+      if (!st.data.mappedPorts.some((p) => p.port === res.port)) {
+        st.data.mappedPorts.push({
+          port: res.port,
+          publicAddress: res.publicAddress,
+          internalIp: res.internalIp,
+          externalIp: res.externalIp,
+        });
+      }
+      updateNetworkPortBadge(networkKnownPort());
+      toast(`Порт ${port} открыт для друзей.`);
+    } catch (err) {
+      ui.actionError = errorText(err);
+    } finally {
+      ui.busy = false;
+      renderNetworkView();
+    }
+  });
+  form.appendChild(openBtn);
+  frag.appendChild(form);
+
+  const help = document.createElement('div');
+  help.className = 'notice info network-help';
+  help.textContent =
+    'Друг добавляет сервер: Minecraft → «Сетевая игра» → «Добавить сервер» → адрес из строки выше. Доступ работает, пока мир открыт для сети и правило не закрыто; при выходе из игры лаунчер сам снимает проброс. UPnP — это проброс порта на вашем роутере, а не туннель через сервер: нужен публичный IP и включённый UPnP. Если провайдер прячет вас за NAT, используйте Radmin VPN, ZeroTier или Tailscale.';
+  frag.appendChild(help);
+
+  body.appendChild(frag);
+  updateNetworkPortBadge(networkKnownPort());
+}
+
+let lanPollTimer = null;
+let lanPollBusy = false;
+let lanPollProfileId = null;
+
+async function lanPollTick() {
+  if (lanPollBusy || !lanPollProfileId || !gameRunning) return;
+  const pid = lanPollProfileId;
+  lanPollBusy = true;
+  try {
+    const port = await invoke('detect_lan_port', { profileId: pid });
+    if (!port || lanPollProfileId !== pid || !gameRunning) return;
+    const p = Number(port);
+    if (!Number.isInteger(p) || p < 1024 || p > 65535) return;
+    if (networkViewState.detectedPort !== p) {
+      networkViewState.detectedPort = p;
+      networkViewState.ui.port = String(p);
+      updateNetworkPortBadge(p);
+      if (currentView === 'network') renderNetworkView();
+      if (networkViewState.notifiedPort !== p) {
+        networkViewState.notifiedPort = p;
+        toast(`Minecraft открыл порт для сети: ${p}. Можно нажать «Открыть доступ».`, 'success');
+      }
+    }
+  } catch (_) {
+  } finally {
+    lanPollBusy = false;
+  }
+}
+
+function startLanPortPolling(profileId) {
+  if (lanPollTimer) clearInterval(lanPollTimer);
+  lanPollTimer = null;
+  lanPollBusy = false;
+  lanPollProfileId = profileId || profilesState.activeId || null;
+  if (!lanPollProfileId) return;
+  lanPollTick();
+  lanPollTimer = setInterval(lanPollTick, 2500);
+}
+
+function stopLanPortPolling(clearDetected = true) {
+  if (lanPollTimer) clearInterval(lanPollTimer);
+  lanPollTimer = null;
+  lanPollBusy = false;
+  lanPollProfileId = null;
+  if (clearDetected) {
+    networkViewState.detectedPort = null;
+    networkViewState.notifiedPort = null;
+    updateNetworkPortBadge(networkKnownPort());
+    if (currentView === 'network') renderNetworkView();
+  }
+}
+
+if ($('networkRefreshBtn')) {
+  $('networkRefreshBtn').addEventListener('click', () => loadNetworkView(true));
+}
+if ($('networkProfileSelect')) {
+  $('networkProfileSelect').addEventListener('change', () => {
+    networkViewState.profileId = $('networkProfileSelect').value || null;
+    networkViewState.loaded = false;
+    networkViewState.loadedKey = '';
+    networkViewState.data = null;
+    networkViewState.error = null;
+    renderNetworkView();
+    loadNetworkView(true);
+  });
+}
+
 function worldCard(profile, world) {
   const card = document.createElement('div');
   card.className = 'world-card';
@@ -9218,6 +9809,7 @@ listen('game:launch-failed', (event) => {
   playBusy = false;
   gameRunning = false;
   runningProfileId = null;
+  stopLanPortPolling();
   hideLaunchProgress();
   $('status').textContent = `Не удалось запустить: ${msg}`;
   $('status').className = 'status-line error';
@@ -9237,6 +9829,7 @@ listen('game:exit', (event) => {
   playBusy = false;
   gameRunning = false;
   runningProfileId = null;
+  stopLanPortPolling();
   hideLaunchProgress();
   if (crashed) {
     const detail = code != null ? `код ${code}` : signal ? `сигнал ${signal}` : 'неизвестная причина';
@@ -9282,6 +9875,15 @@ listen('java:progress', (event) => {
 listen('content:progress', (event) => {
   const payload = event.payload;
   if (!payload) return;
+  if (
+    wizardState.open &&
+    wizardState.busy &&
+    wizardState.activeInstall &&
+    wizardState.activeInstall.ready
+  ) {
+    wizardState.readyProgress = payload;
+    updateReadyProgressDom();
+  }
   setVersionsProgress(payload);
 });
 
@@ -9332,6 +9934,23 @@ const WIZARD_GOALS = [
     title: 'PvP',
     desc: 'Максимальный FPS и минимум лишнего — только нужные утилиты.',
   },
+  {
+    key: 'universal',
+    emoji: '🧩',
+    title: 'Универсальная',
+    desc: 'Клиентские моды, безопасные и в одиночной игре, и на серверах, с учётом железа.',
+  },
+];
+
+const READY_PACK_TOPICS = [
+  { label: '⚡ Оптимизация', query: 'optimization' },
+  { label: '🧭 Приключения', query: 'adventure' },
+  { label: '🏗️ Строительство', query: 'building' },
+  { label: '⚙️ Технологии', query: 'technology' },
+  { label: '🔮 Магия', query: 'magic' },
+  { label: '🌾 Фермерство', query: 'farming' },
+  { label: '🗺️ Квесты', query: 'quests' },
+  { label: '🏰 Хардкор', query: 'hardcore' },
 ];
 
 const WIZARD_TIERS = {
@@ -9364,6 +9983,7 @@ const WIZARD_PURPOSE_LABELS = {
   build: 'Сборка',
   adventure: 'Приключения',
   pvp: 'PvP',
+  universal: 'Универсальная',
 };
 
 function wizardHardwareArgs(specs) {
@@ -9415,6 +10035,24 @@ function createWizardState() {
     busy: false,
     createdProfileId: null,
     quick: false,
+    readyPack: null,
+    readyQuery: '',
+    readyInput: '',
+    readyLoader: '',
+    readyVersionFilter: '',
+    readyResults: [],
+    readyTotal: 0,
+    readyLoading: false,
+    readyError: null,
+    readySeq: 0,
+    readyVersionsLoading: false,
+    readyPickSeq: 0,
+    readyAudit: null,
+    readyAuditLoading: false,
+    readyAuditError: null,
+    readyInstallingMissing: false,
+    readyInstallMissingError: null,
+    readyProgress: null,
   };
 }
 
@@ -9433,6 +10071,7 @@ function wizardDefaultName(goal) {
   if (goal === 'build') return 'Сборка для строительства';
   if (goal === 'adventure') return 'Сборка для приключений';
   if (goal === 'pvp') return 'PvP сборка';
+  if (goal === 'universal') return 'Универсальная сборка';
   return 'Оптимизированная сборка';
 }
 
@@ -9540,6 +10179,7 @@ function openModpackWizard() {
   renderWizard();
   wizardLoadSpecs().catch(() => {});
   wizardLoadVersions().catch(() => {});
+  searchReadyPacks(true);
 }
 
 function closeModpackWizard(force = false) {
@@ -9615,6 +10255,265 @@ function wizardGoalHtml() {
       ).join('')}
     </div>
     <div class="wizard-note">Сборка создаётся автоматически: лаунчер установит загрузчик и скачает выбранные моды с Modrinth. Всё можно будет изменить позже в редакторе сборки.</div>
+  `;
+}
+
+async function searchReadyPacks(reset = true) {
+  if (wizardState.readyLoading && !reset) return;
+  const seq = ++wizardState.readySeq;
+  wizardState.readyLoading = true;
+  wizardState.readyError = null;
+  if (reset) {
+    wizardState.readyResults = [];
+    wizardState.readyTotal = 0;
+    wizardState.readyOffset = 0;
+  }
+  if (wizardState.open && wizardState.step === 0) renderWizard();
+  const offset = reset ? 0 : wizardState.readyResults.length;
+  try {
+    const res = await invoke('search_content', {
+      query: {
+        kind: 'modpack',
+        query: String(wizardState.readyQuery || '').trim() || undefined,
+        gameVersion: wizardState.readyVersionFilter || undefined,
+        loader: wizardState.readyLoader || undefined,
+        offset,
+        limit: 6,
+      },
+    });
+    if (seq !== wizardState.readySeq) return;
+    const hits = (res && res.projects) || [];
+    wizardState.readyResults = reset ? hits : wizardState.readyResults.concat(hits);
+    wizardState.readyTotal = Number(res && res.total) || wizardState.readyResults.length;
+    wizardState.readyOffset = wizardState.readyResults.length;
+  } catch (err) {
+    if (seq !== wizardState.readySeq) return;
+    wizardState.readyError = errorText(err);
+  } finally {
+    if (seq === wizardState.readySeq) {
+      wizardState.readyLoading = false;
+      if (wizardState.open && wizardState.step === 0) renderWizard();
+    }
+  }
+}
+
+function readyPackGameVersion(version) {
+  const list = Array.isArray(version && version.gameVersions) ? version.gameVersions : [];
+  const visibleIds = visibleUiVersions().map((v) => v.id);
+  return visibleIds.find((id) => list.includes(id)) || list[0] || '';
+}
+
+async function selectReadyProject(projectId) {
+  if (wizardState.busy || wizardState.readyVersionsLoading) return;
+  const project = (wizardState.readyResults || []).find((p) => p.id === projectId);
+  if (!project) return;
+  const seq = ++wizardState.readyPickSeq;
+  wizardState.readyVersionsLoading = true;
+  wizardState.readyError = null;
+  renderWizard();
+  try {
+    const versions = await invoke('list_content_versions', {
+      kind: 'modpack',
+      projectId: project.id,
+      gameVersion: wizardState.readyVersionFilter || undefined,
+      loader: wizardState.readyLoader || undefined,
+    });
+    if (seq !== wizardState.readyPickSeq) return;
+    const all = Array.isArray(versions) ? versions : [];
+    const supported = ['fabric', 'forge'];
+    const usable = all.filter((v) => {
+      const loaders = Array.isArray(v.loaders) ? v.loaders.map((l) => String(l).toLowerCase()) : [];
+      return loaders.some((l) => supported.includes(l));
+    });
+    if (!usable.length) {
+      throw new Error(
+        all.length
+          ? 'У этой сборки нет версии для Fabric или Forge — автоматическая установка пока поддерживает только эти загрузчики.'
+          : 'Нет подходящих версий для выбранных фильтров. Снимите фильтр версии или загрузчика.'
+      );
+    }
+    const version = usable.find((v) => String(v.releaseType || '').toLowerCase() === 'release') || usable[0];
+    const lowerLoaders = (version.loaders || []).map((l) => String(l).toLowerCase());
+    const wantedLoader = String(wizardState.readyLoader || '').toLowerCase();
+    const loader =
+      (supported.includes(wantedLoader) && lowerLoaders.includes(wantedLoader) && wantedLoader) ||
+      supported.find((l) => lowerLoaders.includes(l)) ||
+      'fabric';
+    const gameVersion =
+      (wizardState.readyVersionFilter && (version.gameVersions || []).includes(wizardState.readyVersionFilter)
+        ? wizardState.readyVersionFilter
+        : '') ||
+      readyPackGameVersion(version);
+    if (!gameVersion) throw new Error('В выбранной версии сборки не указана версия Minecraft.');
+
+    wizardState.readyPack = { project, version, loader, gameVersion };
+    wizardState.goal = 'modrinth';
+    wizardState.loader = loader;
+    wizardState.gameVersion = gameVersion;
+    if (!wizardState.nameTouched) {
+      wizardState.name = String(project.title || 'Сборка').trim().slice(0, 60) || 'Сборка';
+    }
+    if (!wizardState.maxMemoryTouched) {
+      wizardState.maxMemory = (wizardState.specs && wizardState.specs.recommendedRamMb) || 4096;
+    }
+    wizardState.formError = null;
+    wizardState.createdProfileId = null;
+    wizardState.summary = null;
+    wizardState.installError = null;
+    wizardState.readyAudit = null;
+    wizardState.readyAuditError = null;
+    wizardState.readyAuditLoading = false;
+    wizardState.readyInstallingMissing = false;
+    wizardState.readyInstallMissingError = null;
+    wizardState.step = 2;
+  } catch (err) {
+    if (seq !== wizardState.readyPickSeq) return;
+    wizardState.readyError = errorText(err);
+  } finally {
+    if (seq === wizardState.readyPickSeq) {
+      wizardState.readyVersionsLoading = false;
+      if (wizardState.open) renderWizard();
+    }
+  }
+}
+
+function wizardReadySectionHtml() {
+  const activeQuery = String(wizardState.readyQuery || '').trim();
+  const hasInput = String(wizardState.readyInput || '').trim().length > 0;
+  const visible = visibleUiVersions();
+  const loaders = [
+    ['', 'Любой загрузчик'],
+    ['fabric', 'Fabric'],
+    ['forge', 'Forge'],
+    ['neoforge', 'NeoForge'],
+    ['quilt', 'Quilt'],
+  ];
+  const versionsOptions = [
+    `<option value="">Любая версия</option>`,
+    ...visible.map(
+      (v) =>
+        `<option value="${wizEsc(v.id)}"${v.id === wizardState.readyVersionFilter ? ' selected' : ''}>${wizEsc(versionTitle(v))}</option>`
+    ),
+  ].join('');
+  let resultsHtml = '';
+  if (wizardState.readyError) {
+    resultsHtml += `<div class="notice error small ready-pack-error"><strong>Не удалось выбрать сборку.</strong> ${wizEsc(wizardState.readyError)}</div>`;
+  }
+  if (wizardState.readyLoading && !wizardState.readyResults.length) {
+    resultsHtml += `<div class="loading-state">Поиск готовых сборок…</div>`;
+  } else if (wizardState.readyResults.length) {
+    resultsHtml += `<div class="ready-pack-results">${wizardState.readyResults
+      .map((p) => {
+        const icon = p.iconUrl
+          ? `<img class="ready-pack-icon" src="${wizEsc(p.iconUrl)}" alt="" loading="lazy" />`
+          : `<span class="ready-pack-icon ready-pack-icon-fallback" aria-hidden="true">📦</span>`;
+        const downloads = Number(p.downloads) || 0;
+        const cats = (p.categories || [])
+          .filter((c) => !['fabric', 'forge', 'neoforge', 'quilt', 'modpack'].includes(String(c).toLowerCase()))
+          .slice(0, 3)
+          .map((c) => `<span class="chip">${wizEsc(c)}</span>`)
+          .join('');
+        return `
+          <article class="ready-pack-card">
+            ${icon}
+            <div class="ready-pack-main">
+              <div class="ready-pack-title"><strong>${wizEsc(p.title || p.slug || 'Сборка')}</strong><span class="chip">${wizEsc(String(p.projectType || 'modpack'))}</span></div>
+              <p class="muted small ready-pack-desc">${wizEsc(p.description || '')}</p>
+              <div class="ready-pack-meta">
+                <span class="muted small">⬇ ${downloads.toLocaleString('ru-RU')}</span>
+                ${p.author ? `<span class="muted small">· ${wizEsc(p.author)}</span>` : ''}
+                ${cats}
+              </div>
+            </div>
+            <button type="button" class="btn tonal small ready-pack-pick" data-ready-pick="${wizEsc(p.id)}"${wizardState.readyVersionsLoading ? ' disabled' : ''}>${wizardState.readyVersionsLoading ? 'Подготовка…' : 'Выбрать'}</button>
+          </article>`;
+      })
+      .join('')}</div>`;
+    const total = Number(wizardState.readyTotal) || wizardState.readyResults.length;
+    resultsHtml += `<div class="ready-pack-more-row"><span class="muted small">Показано ${wizardState.readyResults.length} из ${total.toLocaleString('ru-RU')}</span>${
+      wizardState.readyResults.length < total
+        ? `<button type="button" class="btn ghost small" id="readyMoreBtn"${wizardState.readyLoading ? ' disabled' : ''}>${wizardState.readyLoading ? 'Загрузка…' : 'Показать ещё'}</button>`
+        : ''
+    }</div>`;
+  } else if (!wizardState.readyLoading) {
+    resultsHtml += `<div class="ready-pack-empty muted small">Готовые сборки не найдены. Попробуйте другую тему, запрос или фильтры.</div>`;
+  }
+  return `
+    <section class="wizard-ready-section">
+      <div class="wizard-section-title">
+        <strong>📦 Готовые сборки с Modrinth</strong>
+        <span class="muted small">Выберите готовую сборку — лаунчер установит её как есть, не меняя файлы и настройки автора.</span>
+      </div>
+      <div class="ready-pack-topics">
+        ${READY_PACK_TOPICS.map(
+          (t) =>
+            `<button type="button" class="chip ready-pack-topic${!hasInput && activeQuery === t.query ? ' active' : ''}" data-ready-topic="${wizEsc(t.query)}">${wizEsc(t.label)}</button>`
+        ).join('')}
+      </div>
+      <div class="ready-pack-search-row">
+        <input class="input" type="search" id="readySearchInput" placeholder="Свой поиск по готовым сборкам Modrinth…" value="${wizEsc(wizardState.readyInput || '')}" autocomplete="off" />
+        <button type="button" class="btn tonal small" id="readySearchBtn">🔎 Найти</button>
+      </div>
+      <div class="ready-pack-filter-row">
+        <label class="ready-pack-filter"><span class="muted small">Версия Minecraft</span>
+          <select class="input select" id="readyVersionFilter">${versionsOptions}</select>
+        </label>
+        <label class="ready-pack-filter"><span class="muted small">Загрузчик</span>
+          <select class="input select" id="readyLoaderFilter">
+            ${loaders
+              .map(
+                ([value, label]) =>
+                  `<option value="${value}"${value === wizardState.readyLoader ? ' selected' : ''}>${label}</option>`
+              )
+              .join('')}
+          </select>
+        </label>
+      </div>
+      ${wizardState.readyVersionsLoading ? `<div class="notice info small">Получаем список версий выбранной сборки…</div>` : ''}
+      ${resultsHtml}
+      <p class="hint">Установка создаёт отдельный профиль: название и лимит ОЗУ задаёте вы, остальные файлы и конфиги сборки остаются нетронутыми.</p>
+    </section>
+  `;
+}
+
+function wizardReadyParamsHtml() {
+  const rp = wizardState.readyPack;
+  const p = rp.project || {};
+  const v = rp.version || {};
+  const s = wizardState.specs;
+  const recommended = s ? s.recommendedRamMb : 4096;
+  const icon = p.iconUrl
+    ? `<img class="ready-pack-icon" src="${wizEsc(p.iconUrl)}" alt="" />`
+    : `<span class="ready-pack-icon ready-pack-icon-fallback" aria-hidden="true">📦</span>`;
+  return `
+    <p class="muted small wizard-lead">Осталось выбрать название новой сборки. Файлы, настройки, ресурспаки, шейдеры и списки серверов автора не изменяются — лаунчер только создаёт отдельный профиль с вашим именем и лимитом ОЗУ.</p>
+    <div class="ready-pack-picked">
+      ${icon}
+      <div class="ready-pack-main">
+        <strong>${wizEsc(p.title || 'Готовая сборка')}</strong>
+        <span class="muted small">${wizEsc(v.name || v.versionNumber || 'Версия сборки')}${p.author ? ' · ' + wizEsc(p.author) : ''}</span>
+        <div class="ready-pack-meta">
+          <span class="chip">${wizEsc(loaderName(rp.loader))}</span>
+          <span class="chip">Minecraft ${wizEsc(rp.gameVersion)}</span>
+        </div>
+      </div>
+    </div>
+    <div class="wizard-form">
+      <label class="wizard-field">
+        <span>Название сборки</span>
+        <input class="input" type="text" id="wizardNameInput" maxlength="60" value="${wizEsc(wizardState.name)}" placeholder="Например, Готовая сборка" autocomplete="off" />
+      </label>
+      <div class="wizard-field">
+        <span>Максимум ОЗУ для игры</span>
+        <div class="wizard-ram-row">
+          <input class="input" type="number" id="wizardRamInput" min="512" max="32768" step="256" value="${Number.isFinite(Number(wizardState.maxMemory)) ? Number(wizardState.maxMemory) : 4096}" />
+          <span class="muted small">МБ</span>
+          <button type="button" class="btn tonal small" id="wizardRecRamBtn">Рекомендуется: ${Number(recommended) || 4096} МБ</button>
+        </div>
+        <small class="muted">${s ? `Всего ОЗУ: ${wizEsc(wizardRamLabel(s.totalRamMb))}. Рекомендация: ${Number(recommended) || 4096} МБ.` : 'Рекомендация появится после определения характеристик.'}</small>
+      </div>
+      <p class="hint error" id="wizardFormError"${wizardState.formError ? '' : ' hidden'}>${wizEsc(wizardState.formError || '')}</p>
+    </div>
   `;
 }
 
@@ -9860,6 +10759,19 @@ function wizardInstallRowsHtml(items) {
 }
 
 function wizardInstallStatusText() {
+  const readyActive = wizardState.activeInstall && wizardState.activeInstall.ready;
+  if (readyActive) {
+    if (wizardState.summary) return 'Готово';
+    if (wizardState.busy) {
+      return (
+        (wizardState.readyProgress && wizardState.readyProgress.label) ||
+        wizardState.installStage ||
+        'Установка сборки…'
+      );
+    }
+    if (wizardState.installError) return 'Ошибка';
+    return 'Ожидание запуска';
+  }
   if (wizardState.summary) return 'Готово';
   if (wizardState.busy) {
     if (wizardState.installStage) return wizardState.installStage;
@@ -9874,6 +10786,19 @@ function wizardInstallStatusText() {
 }
 
 function wizardInstallProgressPercent(items) {
+  if (wizardState.activeInstall && wizardState.activeInstall.ready) {
+    if (wizardState.summary) return 100;
+    const rp = wizardState.readyProgress;
+    if (
+      wizardState.busy &&
+      rp &&
+      Number(rp.total) > 0 &&
+      Number(rp.current) >= 0
+    ) {
+      return Math.min(100, Math.max(0, Math.floor((Number(rp.current) / Number(rp.total)) * 100)));
+    }
+    return wizardState.busy ? 35 : 0;
+  }
   if (wizardState.summary) return 100;
   if (!items.length) return wizardState.busy ? 10 : 0;
   const done = items.filter((i) => ['installed', 'skipped', 'error'].includes(i.status)).length;
@@ -9900,6 +10825,16 @@ function wizardInstallHtml() {
   if (wizardState.installError) {
     html += `<div class="notice error wizard-install-error"><strong>Не удалось завершить установку.</strong><p class="small">${wizEsc(wizardState.installError)}</p></div>`;
   }
+  if (active && active.ready) {
+    if (wizardState.busy) {
+      html += `<div class="notice info small">Скачиваем и распаковываем .mrpack в новый отдельный профиль. Файлы и настройки автора сборки не изменяются.</div>`;
+    }
+    if (s) {
+      html += `<div class="notice ok wizard-install-done">Сборка «${wizEsc((active && active.name) || wizardState.name)}» установлена и выбрана активной.${s.message ? ` ${wizEsc(s.message)}` : ''}</div>`;
+      html += wizardReadyAuditHtml();
+    }
+    return html;
+  }
   if (s) {
     html += `
       <div class="wizard-summary-grid">
@@ -9913,6 +10848,249 @@ function wizardInstallHtml() {
     html += `<div class="notice ok wizard-install-done">Сборка «${wizEsc((active && active.name) || wizardState.name)}» создана и выбрана активной.${s.skipped ? ' Пропущенные моды можно найти и установить вручную во вкладке «Контент».' : ''}</div>`;
   }
   return html;
+}
+
+function wizardReadyAuditHtml() {
+  if (!wizardState.createdProfileId) return '';
+  let html = `<section class="wizard-ready-audit ready-audit-box">
+    <div class="wizard-section-title">
+      <strong>🚀 Аудит оптимизации</strong>
+      <span class="muted small">Только чтение — файлы и настройки сборки не изменяются</span>
+    </div>`;
+  if (wizardState.readyAuditError) {
+    html += `<div class="notice error small"><strong>Не удалось проверить сборку.</strong> ${wizEsc(wizardState.readyAuditError)}
+      <div class="row gap wrap" style="margin-top:8px"><button type="button" class="btn tonal small" id="readyAuditRetryBtn">Повторить аудит</button></div>
+    </div>`;
+    return html + '</section>';
+  }
+  if (wizardState.readyAuditLoading && !wizardState.readyAudit) {
+    html += `<div class="loading-state">Проверяем сборку на нехватку оптимизаторов…</div>`;
+    return html + '</section>';
+  }
+  const audit = wizardState.readyAudit;
+  if (!audit) {
+    html += `<div class="loading-state">${wizardState.readyAuditLoading ? 'Проверяем сборку…' : 'Аудит ещё не выполнялся.'}</div>`;
+    return html + '</section>';
+  }
+  const installed = Array.isArray(audit.installedOptimizers) ? audit.installedOptimizers : [];
+  const missing = Array.isArray(audit.missing) ? audit.missing : [];
+  html += `<p class="muted small">Модов в сборке: ${Number(audit.totalMods) || 0}. Проверено по цели «Универсальная» для ${wizEsc(loaderName(audit.loader || ''))} и вашего железа.</p>`;
+  if (installed.length) {
+    html += `<div class="ready-audit-installed"><span class="muted small">Уже установлены:</span> ${installed
+      .map((name) => `<span class="chip ready-audit-chip">${wizEsc(name)}</span>`)
+      .join('')}</div>`;
+  }
+  if (wizardState.readyInstallMissingError) {
+    html += `<div class="notice error small"><strong>Не удалось установить часть оптимизаторов.</strong> ${wizEsc(wizardState.readyInstallMissingError)}</div>`;
+  }
+  if (missing.length) {
+    html += `<div class="ready-audit-list">${missing
+      .map(
+        (m) => `<div class="ready-audit-row">
+          <div><strong>${wizEsc(m.title || m.slug)}</strong><span class="muted small ready-audit-desc">${wizEsc(m.description || '')}</span></div>
+        </div>`
+      )
+      .join('')}</div>`;
+    html += `<div class="row gap wrap ready-audit-actions">
+      <button type="button" class="btn primary small" id="readyInstallMissingBtn"${wizardState.readyInstallingMissing ? ' disabled' : ''}>${
+        wizardState.readyInstallingMissing
+          ? 'Установка оптимизаторов…'
+          : `Установить недостающие оптимизаторы (${missing.length})`
+      }</button>
+    </div>`;
+    html += `<p class="hint">Устанавливаются только отсутствующие совместимые моды. Авторские файлы и настройки (options.txt, конфиги, ресурспаки, шейдеры, списки серверов, аргументы запуска) не изменяются.</p>`;
+  } else {
+    html += `<div class="notice ok small">Недостающих оптимизаторов не найдено — сборка уже оптимизирована для вашего железа.</div>`;
+  }
+  return html + '</section>';
+}
+
+async function loadReadyAudit() {
+  const pid = wizardState.createdProfileId;
+  if (!pid) return;
+  const seq = ++wizardState.readyPickSeq;
+  wizardState.readyAuditLoading = true;
+  wizardState.readyAuditError = null;
+  if (wizardState.open && wizardState.step === 4) renderWizard();
+  try {
+    const audit = await invoke('audit_modpack_optimizations', { profileId: pid });
+    if (seq !== wizardState.readyPickSeq || wizardState.createdProfileId !== pid) return;
+    wizardState.readyAudit = audit || null;
+  } catch (err) {
+    if (seq !== wizardState.readyPickSeq || wizardState.createdProfileId !== pid) return;
+    wizardState.readyAuditError = errorText(err);
+  } finally {
+    if (seq === wizardState.readyPickSeq && wizardState.createdProfileId === pid) {
+      wizardState.readyAuditLoading = false;
+      if (wizardState.open && wizardState.step === 4) renderWizard();
+    }
+  }
+}
+
+async function installReadyMissingOptimizers() {
+  const pid = wizardState.createdProfileId;
+  const missing = (wizardState.readyAudit && wizardState.readyAudit.missing) || [];
+  if (!pid || !missing.length || wizardState.readyInstallingMissing) return;
+  wizardState.readyInstallingMissing = true;
+  wizardState.readyInstallMissingError = null;
+  if (wizardState.open && wizardState.step === 4) renderWizard();
+  try {
+    const summary = await invoke('install_modpack_mods', {
+      profileId: pid,
+      slugs: missing.map((m) => m.slug),
+    });
+    const failed =
+      summary && Array.isArray(summary.items)
+        ? summary.items.filter((it) => it && it.status === 'error')
+        : [];
+    if (failed.length) {
+      wizardState.readyInstallMissingError = failed
+        .map((it) => `${it.title || it.slug}${it.message ? `: ${it.message}` : ''}`)
+        .join('; ');
+    } else {
+      toast('Недостающие оптимизаторы установлены. Настройки сборки не изменялись.', 'success');
+      invalidateProfileExtras(pid);
+      try {
+        await refreshInstalledIndex(pid);
+      } catch (_) {}
+    }
+  } catch (err) {
+    wizardState.readyInstallMissingError = errorText(err);
+  } finally {
+    wizardState.readyInstallingMissing = false;
+  }
+  await loadReadyAudit();
+}
+
+function validateReadyParams() {
+  const name = String(wizardState.name || '').trim();
+  if (!name) {
+    wizardState.formError = 'Укажите название сборки.';
+    return false;
+  }
+  if (name.length > 60) {
+    wizardState.formError = 'Название сборки слишком длинное (максимум 60 символов).';
+    return false;
+  }
+  const mem = Number(wizardState.maxMemory);
+  if (!Number.isFinite(mem) || mem < 512 || mem > 32768) {
+    wizardState.formError = 'Максимум ОЗУ должен быть от 512 до 32768 МБ.';
+    return false;
+  }
+  wizardState.formError = null;
+  return true;
+}
+
+async function startReadyPackInstall() {
+  if (wizardState.busy) return;
+  const rp = wizardState.readyPack;
+  if (!rp || !rp.version || !rp.project) return;
+  if (!validateReadyParams()) {
+    renderWizard();
+    return;
+  }
+  const baseName = String(wizardState.name || '').trim().slice(0, 60) || 'Готовая сборка';
+  const existing = (profilesState.profiles || []).find(
+    (p) => String(p.name || '').trim().toLowerCase() === baseName.toLowerCase()
+  );
+  if (existing) {
+    const createCopy = await uiConfirm(
+      `Сборка «${existing.name || baseName}» уже существует. Создать новую сборку с другим именем («${uniqueWizardName(baseName)}») или открыть существующую?`,
+      {
+        title: 'Сборка уже существует',
+        confirmLabel: 'Создать с суффиксом',
+        cancelLabel: 'Открыть существующую',
+        danger: false,
+      }
+    );
+    if (!createCopy) {
+      closeModpackWizard(true);
+      openBuildDetail(existing.id);
+      return;
+    }
+  }
+  const name = uniqueWizardName(baseName);
+  wizardState.name = name;
+  const active = {
+    goal: 'modrinth',
+    ready: true,
+    projectTitle: rp.project.title || 'Готовая сборка',
+    versionId: rp.version.id,
+    versionLabel: rp.version.name || rp.version.versionNumber || '',
+    loader: rp.loader,
+    gameVersion: rp.gameVersion,
+    name,
+    maxMemory: Number(wizardState.maxMemory) || 4096,
+    separateDir: true,
+    slugs: [],
+    mods: [],
+  };
+  wizardState.activeInstall = active;
+  wizardState.installItems = [];
+  wizardState.progress = new Map();
+  wizardState.createdProfileId = null;
+  wizardState.summary = null;
+  wizardState.installError = null;
+  wizardState.javaWarning = '';
+  wizardState.quick = false;
+  wizardState.readyAudit = null;
+  wizardState.readyAuditError = null;
+  wizardState.readyAuditLoading = false;
+  wizardState.readyInstallingMissing = false;
+  wizardState.readyInstallMissingError = null;
+  wizardState.readyProgress = null;
+  wizardState.busy = true;
+  wizardState.installStage = 'Загрузка и установка сборки…';
+  wizardState.step = 4;
+  renderWizard();
+  try {
+    const res = await invoke('install_ready_modpack', {
+      versionId: active.versionId,
+      projectTitle: active.projectTitle,
+      profileName: active.name,
+      maxMemoryMb: Math.min(32768, Math.max(512, Number(active.maxMemory) || 4096)),
+    });
+    const pid = res && res.profileId ? res.profileId : null;
+    wizardState.createdProfileId = pid;
+    if (res && res.profileName) {
+      active.name = res.profileName;
+      wizardState.name = res.profileName;
+    }
+    wizardState.summary = {
+      profileId: pid,
+      installed: 1,
+      skipped: 0,
+      failed: 0,
+      items: [],
+      message: (res && res.message) || '',
+    };
+    wizardState.installStage = 'Готово';
+    wizardState.installError = null;
+    wizardState.busy = false;
+    clearContentProgress();
+    try {
+      await loadProfiles();
+      onActiveProfileChanged();
+    } catch (_) {}
+    if (pid) invalidateProfileExtras(pid);
+    renderWizard();
+    if (pid) await loadReadyAudit();
+  } catch (err) {
+    wizardState.busy = false;
+    wizardState.installError = errorText(err);
+    wizardState.installStage = 'Ошибка';
+    clearContentProgress();
+    renderWizard();
+  }
+}
+
+function updateReadyProgressDom() {
+  if (!wizardState.open || wizardState.step !== 4) return;
+  if (!wizardState.activeInstall || !wizardState.activeInstall.ready) return;
+  const status = document.getElementById('wizardInstallStatus');
+  if (status) status.textContent = wizardInstallStatusText();
+  const fill = document.getElementById('wizardInstallProgressFill');
+  if (fill) fill.style.width = `${wizardInstallProgressPercent([])}%`;
 }
 
 function updateWizardInstallDom() {
@@ -9958,14 +11136,14 @@ function updateWizardFooter() {
     next.textContent = 'Далее';
   } else if (step === 2) {
     next.disabled = false;
-    next.textContent = 'Далее';
+    next.textContent = wizardState.readyPack ? 'Установить сборку' : 'Далее';
   } else if (step === 3) {
     const loading = wizardState.planLoadingKey === wizardPlanKey() || wizardState.planKey !== wizardPlanKey();
     next.disabled = loading && !wizardState.planError;
     next.textContent = `Создать сборку (${wizardState.selected.size})`;
   } else if (summaryReady) {
-    next.disabled = false;
-    next.textContent = 'Открыть сборку';
+    next.disabled = !!wizardState.readyInstallingMissing;
+    next.textContent = wizardState.readyInstallingMissing ? 'Установка…' : 'Открыть сборку';
   } else if (wizardState.installError) {
     next.disabled = false;
     next.textContent = 'Повторить';
@@ -10010,17 +11188,81 @@ function renderWizard() {
   if (!body) return;
   body.className = `modal-body wizard-body wizard-step-${step}`;
   if (step === 0) {
-    body.innerHTML = wizardGoalHtml();
+    body.innerHTML = wizardGoalHtml() + wizardReadySectionHtml();
     body.querySelectorAll('[data-wizard-goal]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const goal = btn.dataset.wizardGoal;
         if (!goal || wizardState.busy) return;
+        wizardState.readyPack = null;
         wizardState.goal = goal;
         if (!wizardState.nameTouched) wizardState.name = wizardDefaultName(goal);
         wizardInvalidatePlan();
         renderWizard();
       });
     });
+    const saveReadyInput = () => {
+      const input = document.getElementById('readySearchInput');
+      if (input) wizardState.readyInput = input.value;
+    };
+    body.querySelectorAll('[data-ready-topic]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (wizardState.busy) return;
+        wizardState.readyQuery = btn.dataset.readyTopic || '';
+        wizardState.readyInput = '';
+        searchReadyPacks(true);
+      });
+    });
+    const readyInput = document.getElementById('readySearchInput');
+    if (readyInput) {
+      readyInput.addEventListener('input', () => {
+        wizardState.readyInput = readyInput.value;
+      });
+      readyInput.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
+        e.preventDefault();
+        saveReadyInput();
+        wizardState.readyQuery = String(wizardState.readyInput || '').trim();
+        searchReadyPacks(true);
+      });
+    }
+    const readySearchBtn = document.getElementById('readySearchBtn');
+    if (readySearchBtn) {
+      readySearchBtn.addEventListener('click', () => {
+        if (wizardState.busy) return;
+        saveReadyInput();
+        wizardState.readyQuery = String(wizardState.readyInput || '').trim();
+        searchReadyPacks(true);
+      });
+    }
+    const readyLoader = document.getElementById('readyLoaderFilter');
+    if (readyLoader) {
+      readyLoader.addEventListener('change', () => {
+        saveReadyInput();
+        wizardState.readyLoader = readyLoader.value;
+        searchReadyPacks(true);
+      });
+    }
+    const readyVersion = document.getElementById('readyVersionFilter');
+    if (readyVersion) {
+      readyVersion.addEventListener('change', () => {
+        saveReadyInput();
+        wizardState.readyVersionFilter = readyVersion.value;
+        searchReadyPacks(true);
+      });
+    }
+    body.querySelectorAll('[data-ready-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        saveReadyInput();
+        selectReadyProject(btn.dataset.readyPick);
+      });
+    });
+    const readyMore = document.getElementById('readyMoreBtn');
+    if (readyMore) {
+      readyMore.addEventListener('click', () => {
+        saveReadyInput();
+        searchReadyPacks(false);
+      });
+    }
   } else if (step === 1) {
     body.innerHTML = wizardHardwareHtml();
     const retry = document.getElementById('wizardSpecsRetryBtn');
@@ -10040,7 +11282,7 @@ function renderWizard() {
       });
     });
   } else if (step === 2) {
-    body.innerHTML = wizardParamsHtml();
+    body.innerHTML = wizardState.readyPack ? wizardReadyParamsHtml() : wizardParamsHtml();
     const nameInput = document.getElementById('wizardNameInput');
     if (nameInput) {
       nameInput.addEventListener('input', () => {
@@ -10145,6 +11387,20 @@ function renderWizard() {
     }
   } else if (step === 4) {
     body.innerHTML = wizardInstallHtml();
+    if (wizardState.activeInstall && wizardState.activeInstall.ready) {
+      const retryAudit = document.getElementById('readyAuditRetryBtn');
+      if (retryAudit) {
+        retryAudit.addEventListener('click', () => {
+          loadReadyAudit();
+        });
+      }
+      const installMissing = document.getElementById('readyInstallMissingBtn');
+      if (installMissing) {
+        installMissing.addEventListener('click', () => {
+          installReadyMissingOptimizers();
+        });
+      }
+    }
   }
   updateWizardFooter();
 }
@@ -10522,8 +11778,17 @@ if ($('wizardBackBtn')) {
       wizardState.installError = null;
       wizardState.summary = null;
       wizardState.installStage = '';
-      wizardState.step = wizardState.createdProfileId ? 3 : wizardState.quick ? 0 : 3;
+      const readyInstall = !!(wizardState.activeInstall && wizardState.activeInstall.ready);
+      wizardState.step = wizardState.createdProfileId
+        ? 3
+        : wizardState.quick
+          ? 0
+          : readyInstall
+            ? 2
+            : 3;
       if (wizardState.step === 3) ensureWizardPlan();
+    } else if (wizardState.step === 2 && wizardState.readyPack) {
+      wizardState.step = 0;
     } else {
       wizardState.step -= 1;
     }
@@ -10554,6 +11819,10 @@ if ($('wizardNextBtn')) {
       return;
     }
     if (step === 2) {
+      if (wizardState.readyPack) {
+        await startReadyPackInstall();
+        return;
+      }
       if (!validateWizardParams()) {
         renderWizard();
         return;
@@ -10570,7 +11839,11 @@ if ($('wizardNextBtn')) {
       if (wizardState.summary) {
         finishWizardAndOpen();
       } else if (wizardState.installError) {
-        await retryWizardInstall();
+        if (wizardState.activeInstall && wizardState.activeInstall.ready) {
+          await startReadyPackInstall();
+        } else {
+          await retryWizardInstall();
+        }
       }
     }
   });
@@ -10587,6 +11860,7 @@ if ($('modpackWizard')) {
 }
 
 listen('modpack:progress', (event) => {
+  if (wizardState.activeInstall && wizardState.activeInstall.ready) return;
   handleModpackProgress(event && event.payload);
 });
 
@@ -10798,6 +12072,9 @@ async function refreshCurrentViewData() {
   } else if (currentView === 'stats') {
     await loadStatsView(true);
     toast('Статистика обновлена.');
+  } else if (currentView === 'network') {
+    await loadNetworkView(true);
+    toast('Сетевая информация обновлена.');
   } else {
     refreshStorageCard();
     toast('Данные настроек обновлены.');
@@ -11788,7 +13065,8 @@ async function applyAppVersion() {
       runningProfileId = gameRunning
         ? runningProfileId || profilesState.activeId || null
         : null;
-      renderBuildsPanel();
+      renderBuildsView();
+      if (gameRunning) startLanPortPolling(runningProfileId);
     })
     .catch(() => {});
 })();

@@ -75,6 +75,13 @@
             </span>
             <span class="nav-label">Контент</span>
           </button>
+          <button type="button" class="nav-item" data-view="network" title="Сетевая игра">
+            <span class="nav-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.6 2.6 3.8 5.7 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.7-3.8-9S9.4 5.6 12 3Z"/></svg>
+            </span>
+            <span class="nav-label">Сетевая игра</span>
+            <span class="nav-badge" id="navNetworkBadge" hidden></span>
+          </button>
           <button type="button" class="nav-item" data-view="stats" title="Статистика">
             <span class="nav-icon" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V4"/><path d="M4 20h16"/><rect x="7.5" y="12" width="3" height="5" rx="1"/><rect x="12.5" y="8" width="3" height="9" rx="1"/><rect x="17.5" y="5" width="3" height="12" rx="1"/></svg>
@@ -181,6 +188,25 @@
               </div>
 
               <div id="buildsViewList" class="builds-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================== Сетевая игра ============================== -->
+        <section class="view" id="view-network" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Сетевая игра <span class="badge" id="networkPortBadge" hidden></span></h1>
+              <p class="muted">Локальный порт для друзей, проброс через UPnP и подключение к серверу</p>
+            </div>
+            <div class="row gap wrap">
+              <select class="input small" id="networkProfileSelect" title="Сборка для сетевой игры"></select>
+              <button type="button" class="btn ghost small" id="networkRefreshBtn">Обновить</button>
+            </div>
+          </header>
+          <div id="networkViewBody">
+            <div class="card network-view-placeholder">
+              <p class="muted small">Выберите сборку — здесь появится статус локальной сети, порт и управление доступом.</p>
             </div>
           </div>
         </section>
@@ -369,6 +395,17 @@
                 >
               </span>
               <input type="checkbox" class="switch" id="setCloseToTray" />
+            </label>
+            <label class="switch-row">
+              <span>
+                <strong>Сворачивать в трей, пока запущена игра</strong>
+                <small class="muted"
+                  >После успешного запуска игры окно лаунчера скроется в системный трей, а после
+                  выхода из игры вернётся само. Если вы сами открыли окно из трея, оно останется
+                  видимым. Не срабатывает, когда значок трея недоступен.</small
+                >
+              </span>
+              <input type="checkbox" class="switch" id="setHideToTrayGame" />
             </label>
             <div class="row gap">
               <button type="button" class="btn tonal small" id="settingsOpenLogsBtn">
@@ -917,6 +954,14 @@
             </div>
             <div class="saved-accounts-list" id="savedAccountsList"></div>
           </section>
+          <div class="account-add-row">
+            <button type="button" class="btn small tonal" id="addAccountBtn">➕ Добавить аккаунт</button>
+            <button type="button" class="btn small ghost" id="cancelAccountAddBtn" hidden>Отмена</button>
+          </div>
+          <p class="notice info small" id="accountAddNote" hidden>
+            Введите данные нового аккаунта. После успешного входа он станет активным, а прежний
+            останется в списке сохранённых. Ошибка входа не сбросит текущий аккаунт.
+          </p>
           <section class="account-card account-card-modal" id="accountCard">
             <div id="accountLoggedIn" hidden>
               <div class="account-row">

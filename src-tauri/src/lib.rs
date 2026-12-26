@@ -19,6 +19,7 @@ pub mod servers;
 pub mod settings;
 pub mod stats;
 pub mod updater;
+pub mod window_state;
 pub mod worlds;
 
 use std::collections::HashSet;
@@ -67,6 +68,10 @@ pub struct AppState {
     pub quitting: AtomicBool,
     /// True once the tray icon exists; closing the window only hides it then.
     pub tray_ready: AtomicBool,
+    /// True while the launcher itself hid the window because the game is running.
+    pub hidden_for_game: AtomicBool,
+    /// Last persisted/reported main window geometry (in-memory cache).
+    pub window_state: Mutex<Option<window_state::SavedWindowState>>,
 }
 
 impl Default for AppState {
@@ -79,6 +84,8 @@ impl Default for AppState {
             last_exit: Arc::new(Mutex::new(None)),
             quitting: AtomicBool::new(false),
             tray_ready: AtomicBool::new(false),
+            hidden_for_game: AtomicBool::new(false),
+            window_state: Mutex::new(None),
         }
     }
 }
@@ -2075,6 +2082,7 @@ async fn play_game(
     let log_for_exit = state.launch_log.clone();
     let last_exit_slot = state.last_exit.clone();
     let meta_for_exit = launch_meta.clone();
+    let game_dir_for_exit = game_dir.clone();
 
     match launcher::launch_game(
         game_dir,
@@ -2087,6 +2095,13 @@ async fn play_game(
         move |exit| {
             running_flag.store(false, Ordering::SeqCst);
             let crashed = exit.code != Some(0);
+            if app_for_exit
+                .state::<AppState>()
+                .hidden_for_game
+                .swap(false, Ordering::SeqCst)
+            {
+                show_main_window(&app_for_exit);
+            }
             let summary = if crashed {
                 match (exit.code, exit.signal.as_deref()) {
                     (Some(code), _) => {
@@ -2104,6 +2119,10 @@ async fn play_game(
             }
             let ended_ms = stats::now_ms();
             if let Some(meta) = meta_for_exit.lock().map(|slot| slot.clone()).unwrap_or(None) {
+                let compat_dir = meta.data_dir.clone();
+                let compat_profile_id = meta.profile_id.clone();
+                let compat_loader = meta.loader.clone();
+                let compat_version = meta.game_version.clone();
                 if let Some(dir) = meta.data_dir.as_ref() {
                     let exit_code = exit.code;
                     stats::record_session(
@@ -2131,6 +2150,34 @@ async fn play_game(
                         },
                     );
                 }
+                // Remember dependencies that were missing from Modrinth after a
+                // successful launch; an actual crash clears the confirmation.
+                if let Some(data_dir) = compat_dir {
+                    let effective_instance = profiles::load_profiles(&data_dir)
+                        .profiles
+                        .into_iter()
+                        .find(|p| p.id == compat_profile_id)
+                        .map(|p| profiles::instance_dir(&game_dir_for_exit, &p))
+                        .unwrap_or_else(|| {
+                            let temp = Profile {
+                                id: compat_profile_id.clone(),
+                                loader: compat_loader,
+                                game_version: compat_version,
+                                separate_dir: true,
+                                ..Profile::default()
+                            };
+                            profiles::instance_dir(&game_dir_for_exit, &temp)
+                        });
+                    if crashed {
+                        compat::clear_profile_confirmed(&data_dir, &compat_profile_id);
+                    } else {
+                        compat::confirm_profile_missing(
+                            &data_dir,
+                            &compat_profile_id,
+                            &effective_instance,
+                        );
+                    }
+                }
             }
             // The world is closed with the game, so the UPnP port mapping is no longer needed.
             tauri::async_runtime::spawn(async {
@@ -2151,6 +2198,12 @@ async fn play_game(
                 &state,
                 format!("Процесс игры запущен (PID: {pid})"),
             );
+            let hide_while_playing = data_dir(&app)
+                .map(|dir| settings::load_settings(&dir).hide_to_tray_while_game_running)
+                .unwrap_or(false);
+            if hide_while_playing {
+                window_state::hide_for_game(&app);
+            }
             Ok(LaunchResult {
                 started: true,
                 error: None,
@@ -2330,9 +2383,10 @@ async fn check_profile_compat(
     profile_id: Option<String>,
 ) -> Result<compat::CompatReport, String> {
     let game_dir = default_game_dir(&app);
+    let dir = data_dir(&app)?;
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
-    Ok(compat::check_profile_compat(&state.http, &instance_dir, &profile).await)
+    Ok(compat::check_profile_compat(&state.http, &dir, &instance_dir, &profile).await)
 }
 
 #[tauri::command]
@@ -2388,8 +2442,59 @@ async fn install_missing_mod(
         &mod_id,
     )
     .await;
-    let report = compat::check_profile_compat(&state.http, &instance_dir, &profile).await;
+    let report = compat::check_profile_compat(&state.http, &dir, &instance_dir, &profile).await;
     Ok(InstallMissingModResult { summary, report })
+}
+
+#[tauri::command]
+fn audit_modpack_optimizations(
+    app: AppHandle,
+    profile_id: Option<String>,
+) -> Result<modpack::OptimizationAudit, String> {
+    let game_dir = default_game_dir(&app);
+    let profile = resolve_profile(&app, profile_id.as_deref());
+    let instance_dir = profiles::instance_dir(&game_dir, &profile);
+    let specs = modpack::detect_system_specs();
+    modpack::audit_optimizations(
+        &instance_dir,
+        &profile.id,
+        &profile.loader,
+        &profile.game_version,
+        &specs.tier,
+        Some(specs.total_ram_mb),
+        Some(specs.cpu_cores),
+        Some(specs.gpu_discrete),
+    )
+}
+
+#[tauri::command]
+async fn install_ready_modpack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    version_id: String,
+    project_title: Option<String>,
+    profile_name: Option<String>,
+    max_memory_mb: Option<u32>,
+) -> Result<ContentInstallResult, String> {
+    let game_dir = default_game_dir(&app);
+    let data = data_dir(&app)?;
+    let app_event = app.clone();
+    let on_progress = move |payload: ContentProgressPayload| {
+        let _ = app_event.emit("content:progress", payload);
+    };
+    let result = content::install_ready_modpack(
+        &state.http,
+        &game_dir,
+        &data,
+        &version_id,
+        project_title.as_deref(),
+        profile_name.as_deref(),
+        max_memory_mb,
+        &on_progress,
+    )
+    .await?;
+    let _ = app.emit("content:installed", &result);
+    Ok(result)
 }
 
 /// Latest diagnosis for the logs window (used right after a crash/failed launch).
@@ -2541,6 +2646,9 @@ fn open_backups_folder(app: AppHandle, profile_id: Option<String>) -> Result<(),
 // ---------------------------------------------------------------------------
 
 fn show_main_window(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.hidden_for_game.store(false, Ordering::SeqCst);
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -2599,27 +2707,36 @@ pub fn run() {
                     .tray_ready
                     .store(true, Ordering::SeqCst);
             }
+            window_state::restore(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() != "main" {
                 return;
             }
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let state = window.state::<AppState>();
-                let close_to_tray = window
-                    .app_handle()
-                    .path()
-                    .app_data_dir()
-                    .map(|dir| settings::load_settings(&dir).close_to_tray)
-                    .unwrap_or(true);
-                if close_to_tray
-                    && !state.quitting.load(Ordering::SeqCst)
-                    && state.tray_ready.load(Ordering::SeqCst)
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    window_state::persist(window, window.state::<AppState>().inner());
+                    let state = window.state::<AppState>();
+                    let close_to_tray = window
+                        .app_handle()
+                        .path()
+                        .app_data_dir()
+                        .map(|dir| settings::load_settings(&dir).close_to_tray)
+                        .unwrap_or(true);
+                    if close_to_tray
+                        && !state.quitting.load(Ordering::SeqCst)
+                        && state.tray_ready.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        state.hidden_for_game.store(false, Ordering::SeqCst);
+                        let _ = window.hide();
+                    }
                 }
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::Destroyed => {
+                    window_state::persist(window, window.state::<AppState>().inner());
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -2686,6 +2803,8 @@ pub fn run() {
             check_profile_compat,
             get_system_specs,
             plan_modpack,
+            audit_modpack_optimizations,
+            install_ready_modpack,
             install_missing_mod,
             latest_crash_diagnosis,
             install_modpack_mods,
@@ -2706,8 +2825,9 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                window_state::persist_from_app(app);
                 tauri::async_runtime::block_on(network::cleanup_mappings());
             }
         });

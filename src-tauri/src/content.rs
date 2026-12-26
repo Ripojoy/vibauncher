@@ -1830,6 +1830,8 @@ struct PackMeta {
     game_version: String,
     loader: String,
     loader_version: String,
+    profile_name: Option<String>,
+    max_memory_mb: Option<u32>,
 }
 
 fn mrpack_meta(index: &MrpackIndex, fallback_name: &str) -> Result<PackMeta, String> {
@@ -1864,6 +1866,8 @@ fn mrpack_meta(index: &MrpackIndex, fallback_name: &str) -> Result<PackMeta, Str
         game_version,
         loader,
         loader_version,
+        profile_name: None,
+        max_memory_mb: None,
     })
 }
 
@@ -1893,6 +1897,55 @@ async fn install_modpack(
     data_dir: &Path,
     version_id: &str,
     project_title: Option<&str>,
+    on_progress: &(dyn Fn(ContentProgressPayload) + Send + Sync),
+) -> Result<ContentInstallResult, String> {
+    install_modpack_with_overrides(
+        client,
+        game_dir,
+        data_dir,
+        version_id,
+        project_title,
+        None,
+        None,
+        on_progress,
+    )
+    .await
+}
+
+/// Installs a ready-made Modrinth modpack. Only the new profile's name and
+/// memory allocation can be customized; the pack's files, options and configs
+/// are kept exactly as the author shipped them.
+pub async fn install_ready_modpack(
+    client: &reqwest::Client,
+    game_dir: &Path,
+    data_dir: &Path,
+    version_id: &str,
+    project_title: Option<&str>,
+    profile_name: Option<&str>,
+    max_memory_mb: Option<u32>,
+    on_progress: &(dyn Fn(ContentProgressPayload) + Send + Sync),
+) -> Result<ContentInstallResult, String> {
+    install_modpack_with_overrides(
+        client,
+        game_dir,
+        data_dir,
+        version_id,
+        project_title,
+        profile_name,
+        max_memory_mb,
+        on_progress,
+    )
+    .await
+}
+
+async fn install_modpack_with_overrides(
+    client: &reqwest::Client,
+    game_dir: &Path,
+    data_dir: &Path,
+    version_id: &str,
+    project_title: Option<&str>,
+    profile_name: Option<&str>,
+    max_memory_mb: Option<u32>,
     on_progress: &(dyn Fn(ContentProgressPayload) + Send + Sync),
 ) -> Result<ContentInstallResult, String> {
     progress(on_progress, "Получение файла модпака…", 0, 1);
@@ -1936,7 +1989,12 @@ async fn install_modpack(
             .ok_or_else(|| "Не удалось прочитать modrinth.index.json.".to_string())?;
         let index: MrpackIndex = serde_json::from_str(&raw)
             .map_err(|e| format!("Ошибка разбора modrinth.index.json: {e}"))?;
-        let meta = mrpack_meta(&index, &fallback_name)?;
+        let mut meta = mrpack_meta(&index, &fallback_name)?;
+        meta.profile_name = profile_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        meta.max_memory_mb = max_memory_mb;
         let MrpackIndex {
             files, ..
         } = index;
@@ -1963,7 +2021,12 @@ async fn prepare_pack_profile(
     on_progress: &(dyn Fn(ContentProgressPayload) + Send + Sync),
 ) -> Result<(String, String, String, PathBuf, String, String, String), String> {
     let profiles_file = profiles::load_profiles(data_dir);
-    let profile_name = unique_profile_name(&profiles_file.profiles, &meta.name);
+    let wanted_name = meta
+        .profile_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(meta.name.as_str());
+    let profile_name = unique_profile_name(&profiles_file.profiles, wanted_name);
     let id = format!("p{}", now_ms());
     let suffix: String = id.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
     let instance_name = format!("{}-{}", profile_name, suffix);
@@ -2062,7 +2125,7 @@ fn finish_pack_profile(
         separate_dir: true,
         instance_name: instance_name.to_string(),
         min_memory_mb: 1024,
-        max_memory_mb: 4096,
+        max_memory_mb: meta.max_memory_mb.unwrap_or(4096).clamp(512, 32768),
         ..Profile::default()
     };
     profiles::upsert_profile(data_dir, profile)?;
@@ -2277,6 +2340,8 @@ fn cf_manifest_meta(manifest: &CfManifest, fallback_name: &str) -> Result<PackMe
         game_version,
         loader,
         loader_version,
+        profile_name: None,
+        max_memory_mb: None,
     })
 }
 

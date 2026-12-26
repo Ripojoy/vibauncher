@@ -282,10 +282,16 @@ pub struct CatalogMod {
     pub family: &'static str,
 }
 
-pub const PURPOSES: &[&str] = &["solo", "server", "build", "adventure", "pvp"];
+pub const PURPOSES: &[&str] = &[
+    "solo",
+    "server",
+    "build",
+    "adventure",
+    "pvp",
+    "universal",
+];
 pub const TIERS: &[&str] = &["low", "mid", "high"];
 pub const LOADERS: &[&str] = &["fabric", "quilt", "forge", "neoforge"];
-const CATEGORIES: &[&str] = &["performance", "utility", "visual"];
 
 const ALL_PURPOSES: &[&str] = &["solo", "server", "build", "adventure", "pvp"];
 const ALL_TIERS: &[&str] = &["low", "mid", "high"];
@@ -440,7 +446,16 @@ pub fn plan_modpack_for_hardware(
     let mut mods: Vec<CatalogMod> = CATALOG
         .iter()
         .filter(|m| loader_supported(m.loaders, &loader))
-        .filter(|m| m.purposes.contains(&goal.as_str()))
+        .filter(|m| {
+            if goal == "universal" {
+                // Universal: client-only mods that can be used both in solo and
+                // on servers without anything server-side installed.
+                m.client_only
+                    && (m.purposes.contains(&"solo") || m.purposes.contains(&"server"))
+            } else {
+                m.purposes.contains(&goal.as_str())
+            }
+        })
         .filter(|m| m.tiers.contains(&tier.as_str()))
         .filter(|m| {
             let category_ok = match tier.as_str() {
@@ -468,6 +483,73 @@ pub fn plan_modpack_for_hardware(
 
 pub fn plan_modpack(goal: &str, tier: &str, loader: &str) -> Result<Vec<CatalogMod>, String> {
     plan_modpack_for_hardware(goal, tier, loader, None, None, None)
+}
+
+/// Read-only audit of a ready-made pack: lists performance optimizers from
+/// the universal plan that are missing for this loader/hardware. It never
+/// touches pack files, configs or options.
+pub fn audit_optimizations(
+    instance_dir: &Path,
+    profile_id: &str,
+    loader: &str,
+    game_version: &str,
+    tier: &str,
+    total_ram_mb: Option<u64>,
+    cpu_cores: Option<u32>,
+    gpu_discrete: Option<bool>,
+) -> Result<OptimizationAudit, String> {
+    let plan = crate::modpack::plan_modpack_for_hardware(
+        "universal",
+        tier,
+        loader,
+        total_ram_mb,
+        cpu_cores,
+        gpu_discrete,
+    )?;
+    let (ids, file_titles) = crate::compat::active_mod_ids(instance_dir);
+    let optimizers: Vec<CatalogMod> = plan
+        .into_iter()
+        .filter(|m| m.category == "performance")
+        .collect();
+    let mut installed_optimizers: Vec<String> = Vec::new();
+    let mut missing: Vec<CatalogMod> = Vec::new();
+    for m in optimizers {
+        let canon = crate::compat::canonical_mod_id(m.slug);
+        let slug_lower = m.slug.to_lowercase();
+        let title_lower = m.title.to_lowercase();
+        let installed = ids.contains(&canon)
+            || file_titles.iter().any(|f| {
+                f.contains(&slug_lower)
+                    || f.contains(&title_lower.replace(' ', "-"))
+                    || f.contains(&title_lower.replace(' ', ""))
+            });
+        if installed {
+            installed_optimizers.push(m.title.to_string());
+        } else {
+            missing.push(m);
+        }
+    }
+    let all_mods = file_titles.len();
+    Ok(OptimizationAudit {
+        profile_id: profile_id.to_string(),
+        loader: loader.trim().to_lowercase(),
+        game_version: game_version.to_string(),
+        total_mods: all_mods,
+        installed_optimizers,
+        missing,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizationAudit {
+    pub profile_id: String,
+    pub loader: String,
+    pub game_version: String,
+    pub total_mods: usize,
+    pub installed_optimizers: Vec<String>,
+    /// Compatible optimizers that are not installed; only these should be offered.
+    pub missing: Vec<CatalogMod>,
 }
 
 // ---------------------------------------------------------------------------
@@ -715,12 +797,11 @@ async fn search_project_ref(http: &reqwest::Client, query: &str) -> Result<Strin
         .json::<MrSearchResponse>()
         .await
         .map_err(|e| format!("Некорректный ответ Modrinth: {e}"))?;
-    let needle = query.trim().to_lowercase();
-    let best = data
-        .hits
-        .iter()
-        .find(|h| h.slug.eq_ignore_ascii_case(&needle) || h.title.eq_ignore_ascii_case(&needle))
-        .or_else(|| data.hits.first());
+    let needle = query.trim().to_lowercase().replace('_', "-");
+    let best = data.hits.iter().find(|h| {
+        h.slug.trim().to_lowercase().replace('_', "-") == needle
+            || h.title.trim().to_lowercase() == query.trim().to_lowercase()
+    });
     best.map(|h| {
         if !h.project_id.is_empty() {
             h.project_id.clone()
@@ -1297,7 +1378,11 @@ mod tests {
                 "{} has a short description",
                 m.slug
             );
-            assert!(CATEGORIES.contains(&m.category), "{} bad category", m.slug);
+            assert!(
+                ["performance", "utility", "visual"].contains(&m.category),
+                "{} bad category",
+                m.slug
+            );
             assert!(!m.purposes.is_empty(), "{} has no purposes", m.slug);
             assert!(m.purposes.iter().all(|g| PURPOSES.contains(g)));
             assert!(!m.tiers.is_empty());
@@ -1505,5 +1590,96 @@ mod tests {
         assert_eq!(dependency_alias("fabric-api"), "fabric-api");
         assert_eq!(dependency_alias("cloth-config"), "cloth-config");
         assert_eq!(dependency_alias("architectury"), "architectury-api");
+    }
+
+    #[test]
+    fn universal_goal_is_client_only_and_safe_for_solo_and_servers() {
+        for loader in ["fabric", "forge", "quilt", "neoforge"] {
+            for tier in TIERS {
+                let plan = plan_modpack("universal", tier, loader).unwrap();
+                assert!(
+                    !plan.is_empty(),
+                    "universal plan for {loader}/{tier} should not be empty"
+                );
+                assert!(plan.iter().all(|m| m.client_only), "non-client mod in universal plan");
+                assert!(!plan.iter().any(|m| m.slug == "lithium"));
+                if *tier != "low" {
+                    assert!(plan.iter().any(|m| m.slug == "modmenu" || m.slug == "appleskin"));
+                }
+                let families: HashSet<&str> = plan
+                    .iter()
+                    .map(|m| m.family)
+                    .filter(|f| !f.is_empty())
+                    .collect();
+                let family_count = plan.iter().filter(|m| !m.family.is_empty()).count();
+                assert_eq!(families.len(), family_count, "duplicate family in universal plan");
+            }
+        }
+        let low = plan_modpack("universal", "low", "fabric").unwrap();
+        assert!(low.iter().all(|m| m.category == "performance"));
+        let weak = plan_modpack_for_hardware(
+            "universal",
+            "high",
+            "fabric",
+            Some(4096),
+            Some(4),
+            Some(true),
+        )
+        .unwrap();
+        assert!(weak.iter().all(|m| m.category == "performance"));
+        assert!(weak.iter().any(|m| m.slug == "sodium"));
+    }
+
+    #[test]
+    fn optimization_audit_lists_only_missing_performance_mods() {
+        let dir = std::env::temp_dir().join(format!(
+            "vibauncher-audit-test-{}-{}",
+            std::process::id(),
+            crate::auth::now_ms()
+        ));
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        let audit = audit_optimizations(
+            &dir,
+            "p1",
+            "fabric",
+            "1.21.1",
+            "mid",
+            Some(16 * 1024),
+            Some(8),
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(audit.profile_id, "p1");
+        assert_eq!(audit.loader, "fabric");
+        assert!(audit.total_mods == 0);
+        assert!(audit.installed_optimizers.is_empty());
+        assert!(!audit.missing.is_empty());
+        assert!(audit.missing.iter().all(|m| m.category == "performance"));
+        assert!(audit.missing.iter().any(|m| m.slug == "sodium"));
+        assert!(!audit.missing.iter().any(|m| m.category == "visual"));
+        let standalone = audit_optimizations(
+            &dir,
+            "p2",
+            "fabric",
+            "1.21.1",
+            "low",
+            Some(4096),
+            Some(2),
+            Some(false),
+        )
+        .unwrap();
+        assert!(standalone.missing.iter().all(|m| m.category == "performance"));
+        assert!(audit_optimizations(
+            &dir,
+            "p3",
+            "optifine",
+            "1.21.1",
+            "mid",
+            None,
+            None,
+            None
+        )
+        .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

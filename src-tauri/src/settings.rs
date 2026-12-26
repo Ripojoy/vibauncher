@@ -61,6 +61,10 @@ pub struct AppSettings {
     /// Run the mod compatibility check before launching a modded build.
     #[serde(default)]
     pub compat_check_before_launch: bool,
+    /// Hide the launcher window to the tray while the game is running and
+    /// bring it back when the game exits.
+    #[serde(default)]
+    pub hide_to_tray_while_game_running: bool,
 }
 
 impl Default for AppSettings {
@@ -89,6 +93,7 @@ impl Default for AppSettings {
             auto_backup_scope: "light".to_string(),
             backup_keep: 5,
             compat_check_before_launch: false,
+            hide_to_tray_while_game_running: false,
         }
     }
 }
@@ -229,6 +234,7 @@ mod tests {
         assert_eq!(loaded.background_dim, 18);
         assert_eq!(loaded.background_blur, 0);
         assert!(!loaded.compat_check_before_launch);
+        assert!(!loaded.hide_to_tray_while_game_running);
         assert!(!loaded.auto_backup_before_launch);
         assert_eq!(loaded.auto_backup_scope, "light");
         assert_eq!(loaded.backup_keep, 5);
@@ -259,6 +265,7 @@ mod tests {
                 auto_backup_scope: " FULL ".to_string(),
                 backup_keep: 9,
                 compat_check_before_launch: true,
+                hide_to_tray_while_game_running: true,
             },
         )
         .unwrap();
@@ -306,6 +313,8 @@ mod tests {
         assert!(raw.contains("\"backgroundPreset\": \"aurora\""));
         assert!(raw.contains("\"backgroundDim\": 42"));
         assert!(raw.contains("\"backgroundBlur\": 8"));
+        assert!(raw.contains("\"hideToTrayWhileGameRunning\": true"));
+        assert_eq!(loaded.hide_to_tray_while_game_running, true);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -327,6 +336,7 @@ mod tests {
         assert!(loaded.close_to_tray, "legacy settings must default close-to-tray to on");
         assert!(!loaded.onboarded, "legacy settings must default onboarding to pending");
         assert_eq!(loaded.background_preset, "none");
+        assert!(!loaded.hide_to_tray_while_game_running);
         let _ = fs::remove_dir_all(&dir);
     }
 

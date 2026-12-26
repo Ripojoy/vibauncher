@@ -6,12 +6,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::Read;
-use std::path::Path;
+use std::io::{Cursor, Read, Seek};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::content::{self, MODRINTH_BASE};
 use crate::profiles::Profile;
@@ -45,17 +46,6 @@ pub struct CompatReport {
 }
 
 impl CompatReport {
-    fn push(&mut self, severity: &str, code: &str, title: &str, message: impl Into<String>, mods: Vec<String>) {
-        self.findings.push(CompatFinding {
-            severity: severity.to_string(),
-            code: code.to_string(),
-            title: title.to_string(),
-            message: message.into(),
-            mods,
-            missing_mod: None,
-        });
-    }
-
     pub fn errors(&self) -> usize {
         self.findings.iter().filter(|f| f.severity == "error").count()
     }
@@ -104,9 +94,12 @@ struct ModFile {
     file: String,
     id: String,
     name: String,
+    #[allow(dead_code)]
     version: String,
     kind: Option<LoaderKind>,
     provides: Vec<String>,
+    /// Mod ids/provides contributed by nested (Jar-in-Jar) jars.
+    bundled: Vec<String>,
     environment: Option<String>,
     deps: Vec<Dependency>,
 }
@@ -193,7 +186,7 @@ fn test_single_constraint(token: &str, version: &str) -> Option<bool> {
         if cmp_versions(version, base) == std::cmp::Ordering::Less {
             return Some(false);
         }
-            let mut b = version_parts(base);
+            let b = version_parts(base);
             let idx = b.len().saturating_sub(1);
             if let Some(last) = b.last() {
                 let n: u64 = last.parse().unwrap_or(0);
@@ -383,6 +376,7 @@ fn parse_fabric_json(raw: &str) -> Option<ModFile> {
         version,
         kind: Some(LoaderKind::Fabric),
         provides,
+        bundled: Vec::new(),
         environment,
         deps,
     })
@@ -418,6 +412,7 @@ fn parse_quilt_json(raw: &str) -> Option<ModFile> {
         version,
         kind: Some(LoaderKind::Quilt),
         provides,
+        bundled: Vec::new(),
         environment: None,
         deps,
     })
@@ -569,9 +564,16 @@ fn parse_forge_toml(raw: &str, kind: LoaderKind) -> Option<ModFile> {
     if let Some(m) = current_mod.take() {
         mods.push(m);
     }
-    let (id, version, name) = mods
+    let index = mods.iter().position(|m| !m.0.is_empty())?;
+    let (id, version, name) = mods.remove(index);
+    // A single jar may declare several mod ids; the rest count as provided ids.
+    let mut provided: Vec<String> = mods
         .into_iter()
-        .find(|m| !m.0.is_empty())?;
+        .filter(|m| !m.0.is_empty())
+        .map(|m| m.0)
+        .collect();
+    provided.sort();
+    provided.dedup();
     let deps = deps_by_owner.remove(&id).unwrap_or_default();
     Some(ModFile {
         file: String::new(),
@@ -579,15 +581,20 @@ fn parse_forge_toml(raw: &str, kind: LoaderKind) -> Option<ModFile> {
         name: if name.is_empty() { String::new() } else { name },
         version,
         kind: Some(kind),
-        provides: Vec::new(),
+        provides: provided,
+        bundled: Vec::new(),
         environment: None,
         deps,
     })
 }
 
-fn read_zip_text(zip: &mut zip::ZipArchive<File>, names: &[&str], limit: usize) -> Option<String> {
+fn read_zip_text<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    names: &[&str],
+    limit: usize,
+) -> Option<String> {
     for name in names {
-        if let Ok(mut entry) = zip.by_name(name) {
+        if let Ok(entry) = zip.by_name(name) {
             let mut raw = String::new();
             if entry.take(limit as u64).read_to_string(&mut raw).is_ok() {
                 return Some(raw);
@@ -595,6 +602,137 @@ fn read_zip_text(zip: &mut zip::ZipArchive<File>, names: &[&str], limit: usize) 
         }
     }
     None
+}
+
+/// Reads metadata from an opened archive (jar or nested jar), returning the
+/// primary mod (if any) and the ids of bundled nested jars.
+fn read_archive_meta<R: Read + Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    depth: usize,
+) -> (Option<ModFile>, Vec<String>) {
+    let mut main: Option<ModFile> = None;
+    let mut jar_paths: Vec<String> = Vec::new();
+
+    if let Some(raw) = read_zip_text(zip, &["fabric.mod.json"], 4 * 1024 * 1024) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(arr) = v.get("jars").and_then(|x| x.as_array()) {
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        jar_paths.push(s.trim().to_string());
+                    }
+                }
+            }
+        }
+        main = parse_fabric_json(&raw);
+    }
+    if main.is_none() {
+        if let Some(raw) = read_zip_text(zip, &["quilt.mod.json"], 4 * 1024 * 1024) {
+            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = v
+                    .pointer("/quilt_loader/jars")
+                    .and_then(|x| x.as_array())
+                {
+                    for item in arr {
+                        if let Some(s) = item.as_str() {
+                            jar_paths.push(s.trim().to_string());
+                        }
+                    }
+                }
+            }
+            main = parse_quilt_json(&raw);
+        }
+    }
+    if main.is_none() {
+        if let Some(raw) = read_zip_text(zip, &["META-INF/neoforge.mods.toml"], 4 * 1024 * 1024) {
+            main = parse_forge_toml(&raw, LoaderKind::NeoForge);
+        }
+    }
+    if main.is_none() {
+        if let Some(raw) = read_zip_text(zip, &["META-INF/mods.toml"], 4 * 1024 * 1024) {
+            main = parse_forge_toml(&raw, LoaderKind::Forge);
+        }
+    }
+
+    // Collect candidate nested jars: declared in metadata plus standard
+    // Jar-in-Jar folders used by Fabric/Quilt/Forge/NeoForge.
+    let mut entries: Vec<(String, usize)> = (0..zip.len())
+        .filter_map(|i| {
+            let entry = zip.by_index_raw(i).ok()?;
+            Some((entry.name().to_string(), entry.size() as usize))
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (name, _) in &entries {
+        let lower = name.to_lowercase();
+        let in_jij_dir = lower.starts_with("meta-inf/jars/")
+            || lower.starts_with("meta-inf/jarjar/")
+            || lower.starts_with("meta-inf/jars/")
+            || lower.starts_with("jars/");
+        if lower.ends_with(".jar") && in_jij_dir {
+            if !jar_paths.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+                jar_paths.push(name.clone());
+            }
+        }
+    }
+    // Jar-in-Jar metadata (Forge/NeoForge) lists nested jars explicitly.
+    if let Some(raw) = read_zip_text(zip, &["META-INF/jarjar/metadata.json"], 1024 * 1024) {
+        if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+            if let Some(arr) = v.get("jars").and_then(|x| x.as_array()) {
+                for item in arr {
+                    if let Some(path) = item
+                        .get("path")
+                        .and_then(|p| p.as_str())
+                        .map(|p| p.trim().to_string())
+                    {
+                        if !jar_paths.iter().any(|p| p.eq_ignore_ascii_case(&path)) {
+                            jar_paths.push(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut bundled: Vec<String> = Vec::new();
+    if depth < 2 {
+        let mut processed = 0usize;
+        for path in &jar_paths {
+            if processed >= 64 {
+                break;
+            }
+            let lower = path.to_lowercase();
+            if !lower.ends_with(".jar") {
+                continue;
+            }
+            let Ok(entry) = zip.by_name(path) else { continue };
+            if entry.size() > 32 * 1024 * 1024 {
+                continue;
+            }
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            if entry.take(32 * 1024 * 1024).read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            processed += 1;
+            let Ok(mut nested) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+                continue;
+            };
+            let (nested_main, nested_bundled) = read_archive_meta(&mut nested, depth + 1);
+            if let Some(m) = nested_main {
+                bundled.push(m.id.clone());
+                bundled.extend(m.provides.iter().cloned());
+                bundled.extend(m.bundled.into_iter());
+            }
+            bundled.extend(nested_bundled);
+        }
+    }
+    if let Some(m) = main.as_mut() {
+        for id in &bundled {
+            if !m.provides.contains(id) && *id != m.id {
+                m.provides.push(id.clone());
+            }
+        }
+    }
+    (main, bundled)
 }
 
 fn parse_jar(path: &Path, file_name: &str) -> ModFile {
@@ -608,36 +746,24 @@ fn parse_jar(path: &Path, file_name: &str) -> ModFile {
         version: String::new(),
         kind: None,
         provides: Vec::new(),
+        bundled: Vec::new(),
         environment: None,
         deps: Vec::new(),
     };
     let Ok(file) = File::open(path) else { return result };
     let Ok(mut zip) = zip::ZipArchive::new(file) else { return result };
-    if let Some(raw) = read_zip_text(&mut zip, &["fabric.mod.json"], 4 * 1024 * 1024) {
-        if let Some(mut meta) = parse_fabric_json(&raw) {
+    let (main, bundled) = read_archive_meta(&mut zip, 0);
+    match main {
+        Some(mut meta) => {
             meta.file = file_name.to_string();
-            return meta;
+            meta.bundled = bundled;
+            meta
+        }
+        None => {
+            result.bundled = bundled;
+            result
         }
     }
-    if let Some(raw) = read_zip_text(&mut zip, &["quilt.mod.json"], 4 * 1024 * 1024) {
-        if let Some(mut meta) = parse_quilt_json(&raw) {
-            meta.file = file_name.to_string();
-            return meta;
-        }
-    }
-    if let Some(raw) = read_zip_text(&mut zip, &["META-INF/neoforge.mods.toml"], 4 * 1024 * 1024) {
-        if let Some(mut meta) = parse_forge_toml(&raw, LoaderKind::NeoForge) {
-            meta.file = file_name.to_string();
-            return meta;
-        }
-    }
-    if let Some(raw) = read_zip_text(&mut zip, &["META-INF/mods.toml"], 4 * 1024 * 1024) {
-        if let Some(mut meta) = parse_forge_toml(&raw, LoaderKind::Forge) {
-            meta.file = file_name.to_string();
-            return meta;
-        }
-    }
-    result
 }
 
 // ---------------------------------------------------------------------------
@@ -659,6 +785,45 @@ const BUILTIN_DEPS: &[&str] = &[
     "fml",
     "optifine",
 ];
+
+/// Lowercases a mod id and normalizes separators (`_` and `-` are treated as
+/// the same separator by most loaders in practice).
+pub fn normalize_mod_id(id: &str) -> String {
+    id.trim()
+        .to_ascii_lowercase()
+        .replace('_', "-")
+        .replace(' ', "-")
+}
+
+/// Maps well-known aliases to one canonical id so that, for example,
+/// `fabric_api`, `fabric-api` and `quilted_fabric_api` resolve together.
+pub fn canonical_mod_id(id: &str) -> String {
+    let norm = normalize_mod_id(id);
+    match norm.as_str() {
+        "fabric-api" | "fabric-api-base" | "quilted-fabric-api"
+        | "quilt-fabric-api" | "quilted-fabric-api-base" => "fabric-api".to_string(),
+        "cloth-config" | "cloth-config2" | "cloth-config-fabric" | "clothconfig" => {
+            "cloth-config".to_string()
+        }
+        "modmenu" | "mod-menu" => "modmenu".to_string(),
+        "architectury" | "architectury-api" => "architectury-api".to_string(),
+        "sodium" | "sodium-fabric" => "sodium".to_string(),
+        "iris" | "iris-shaders" => "iris".to_string(),
+        "fabric-loader" | "fabricloader" | "fabric-loader-2" => "fabricloader".to_string(),
+        "quilt-loader" | "quilt-loader-2" | "quiltloader" => "quilt-loader".to_string(),
+        "neoforge" | "neoforged" => "neoforge".to_string(),
+        "minecraftforge" | "forge" => "forge".to_string(),
+        "mod-id-helper" => norm,
+        _ => norm,
+    }
+}
+
+fn is_builtin_dep(id: &str) -> bool {
+    let canon = canonical_mod_id(id);
+    BUILTIN_DEPS
+        .iter()
+        .any(|b| *b == id.trim().to_ascii_lowercase() || canonical_mod_id(b) == canon)
+}
 
 fn loader_allows(profile_loader: &str, kind: LoaderKind) -> bool {
     match profile_loader.to_lowercase().as_str() {
@@ -700,14 +865,23 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
     let loader = profile.loader.to_lowercase();
     let loaded_mods = loader != "vanilla" && loader != "optifine" && !loader.is_empty();
 
-    // Normalized ids + provides for dependency resolution.
+    // Normalized ids + provides (+ nested Jar-in-Jar ids) for dependency resolution.
     let mut by_id: HashMap<String, Vec<&ModFile>> = HashMap::new();
-    let mut available: HashSet<String> = BUILTIN_DEPS.iter().map(|s| s.to_string()).collect();
+    let mut available: HashSet<String> = BUILTIN_DEPS
+        .iter()
+        .map(|s| canonical_mod_id(s))
+        .collect();
     for m in mods {
-        by_id.entry(m.id.clone()).or_default().push(m);
-        available.insert(m.id.clone());
+        by_id
+            .entry(canonical_mod_id(&m.id))
+            .or_default()
+            .push(m);
+        available.insert(canonical_mod_id(&m.id));
         for p in &m.provides {
-            available.insert(p.clone());
+            available.insert(canonical_mod_id(p));
+        }
+        for p in &m.bundled {
+            available.insert(canonical_mod_id(p));
         }
     }
 
@@ -785,12 +959,13 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                 }
                 continue;
             }
-            if BUILTIN_DEPS.contains(&dep.id.as_str()) {
+            if is_builtin_dep(&dep.id) {
                 continue;
             }
+            let dep_canon = canonical_mod_id(&dep.id);
             match dep.kind {
                 DepKind::Required => {
-                    if !available.contains(&dep.id) {
+                    if !available.contains(&dep_canon) {
                         push_missing!(
                             "error",
                             "missing_required_dependency",
@@ -810,7 +985,7 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                     }
                 }
                 DepKind::Recommended => {
-                    if !available.contains(&dep.id) {
+                    if !available.contains(&dep_canon) {
                         push_missing!(
                             "warning",
                             "missing_recommended_dependency",
@@ -826,8 +1001,11 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                     }
                 }
                 DepKind::Breaks => {
-                    if available.contains(&dep.id) {
-                        if let Some(other) = by_id.get(&dep.id).and_then(|v| v.first()) {
+                    if available.contains(&dep_canon) {
+                        if let Some(other) = by_id
+                            .get(&dep_canon)
+                            .and_then(|v| v.iter().copied().find(|o| o.id != m.id || o.file != m.file))
+                        {
                             push!(
                                 "error",
                                 "explicit_conflict",
@@ -1082,13 +1260,243 @@ async fn fetch_modrinth_version(
     resp.json::<MrVersionLite>().await.ok()
 }
 
+/// Stable fingerprint of the `mods` folder: changes whenever files are added,
+/// removed, resized or replaced.
+pub fn mods_fingerprint(instance_dir: &Path) -> String {
+    let mods_dir = instance_dir.join("mods");
+    let mut entries: Vec<String> = Vec::new();
+    if let Ok(read) = fs::read_dir(&mods_dir) {
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let meta = entry.metadata().ok();
+            let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            entries.push(format!("{name}|{len}|{modified}"));
+        }
+    }
+    entries.sort();
+    let mut hasher = Sha256::new();
+    for e in entries {
+        hasher.update(e.as_bytes());
+        hasher.update(b"\n");
+    }
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect::<String>()
+}
+
+const CONFIRMED_FILE_NAME: &str = "compat-confirmed.json";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ConfirmedEntry {
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
+    missing: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct ConfirmedStore {
+    #[serde(default)]
+    profiles: HashMap<String, ConfirmedEntry>,
+}
+
+fn confirmed_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(CONFIRMED_FILE_NAME)
+}
+
+fn load_confirmed(data_dir: &Path) -> ConfirmedStore {
+    fs::read_to_string(confirmed_path(data_dir))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ConfirmedStore>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_confirmed(data_dir: &Path, store: &ConfirmedStore) -> Result<(), String> {
+    fs::create_dir_all(data_dir)
+        .map_err(|e| format!("Не удалось создать папку данных {}: {e}", data_dir.display()))?;
+    let json = serde_json::to_string_pretty(store)
+        .map_err(|e| format!("Ошибка сериализации подтверждений: {e}"))?;
+    let path = confirmed_path(data_dir);
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| format!("Не удалось сохранить подтверждения: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("Не удалось сохранить подтверждения: {e}"))?;
+    Ok(())
+}
+
+fn missing_required_ids(instance_dir: &Path) -> Vec<String> {
+    let dummy = Profile {
+        loader: "fabric".to_string(),
+        game_version: String::new(),
+        ..Default::default()
+    };
+    let (_active, report) = check_core(instance_dir, &dummy);
+    let mut ids: Vec<String> = Vec::new();
+    for f in report.findings {
+        if f.code != "missing_required_dependency" {
+            continue;
+        }
+        if let Some(id) = f.missing_mod {
+            if !ids.iter().any(|x| canonical_mod_id(x) == canonical_mod_id(&id)) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+/// Remembers which missing dependencies existed when the game launched and
+/// exited normally, together with the mods folder fingerprint. The list is
+/// valid only while the mods folder stays unchanged.
+pub fn confirm_profile_missing(data_dir: &Path, profile_id: &str, instance_dir: &Path) {
+    if profile_id.trim().is_empty() {
+        return;
+    }
+    let mut store = load_confirmed(data_dir);
+    let missing = missing_required_ids(instance_dir);
+    if missing.is_empty() {
+        if store.profiles.remove(profile_id).is_some() {
+            let _ = save_confirmed(data_dir, &store);
+        }
+        return;
+    }
+    store.profiles.insert(
+        profile_id.to_string(),
+        ConfirmedEntry {
+            fingerprint: mods_fingerprint(instance_dir),
+            missing,
+        },
+    );
+    let _ = save_confirmed(data_dir, &store);
+}
+
+/// Drops confirmations for a profile (e.g. after a crash, so missing deps show again).
+pub fn clear_profile_confirmed(data_dir: &Path, profile_id: &str) {
+    if profile_id.trim().is_empty() {
+        return;
+    }
+    let mut store = load_confirmed(data_dir);
+    if store.profiles.remove(profile_id).is_some() {
+        let _ = save_confirmed(data_dir, &store);
+    }
+}
+
+/// Reads and parses the `mods` folder (used by the optimization audit too).
+pub fn active_mod_ids(instance_dir: &Path) -> (HashSet<String>, Vec<String>) {
+    let dummy = Profile {
+        loader: "fabric".to_string(),
+        game_version: String::new(),
+        ..Default::default()
+    };
+    let (active, _) = check_core(instance_dir, &dummy);
+    let mut ids: HashSet<String> = HashSet::new();
+    let mut file_titles: Vec<String> = Vec::new();
+    for m in &active {
+        ids.insert(canonical_mod_id(&m.id));
+        for p in &m.provides {
+            ids.insert(canonical_mod_id(p));
+        }
+        for p in &m.bundled {
+            ids.insert(canonical_mod_id(p));
+        }
+        file_titles.push(m.file.to_lowercase());
+    }
+    (ids, file_titles)
+}
+
 pub async fn check_profile_compat(
     http: &reqwest::Client,
+    data_dir: &Path,
     instance_dir: &Path,
     profile: &Profile,
 ) -> CompatReport {
     let (active, mut report) = check_core(instance_dir, profile);
+
+    // Dependencies confirmed by a previous successful session disappear while
+    // the mods folder is unchanged; a crash clears the record.
+    let confirmed_store = load_confirmed(data_dir);
+    if let Some(entry) = confirmed_store.profiles.get(&profile.id) {
+        if entry.fingerprint == mods_fingerprint(instance_dir) {
+            let confirmed: HashSet<String> = entry
+                .missing
+                .iter()
+                .map(|s| canonical_mod_id(s))
+                .collect();
+            report.findings.retain(|f| {
+                !(f.code == "missing_required_dependency"
+                    && f.missing_mod
+                        .as_ref()
+                        .is_some_and(|m| confirmed.contains(&canonical_mod_id(m))))
+            });
+        }
+    }
+
+    // Split missing required dependencies into "available on Modrinth" (real
+    // errors) and "not listed on Modrinth" (non-blocking warning).
+    let mut missing_ids: Vec<String> = Vec::new();
+    for f in &report.findings {
+        if f.code != "missing_required_dependency" {
+            continue;
+        }
+        if let Some(id) = &f.missing_mod {
+            if !missing_ids
+                .iter()
+                .any(|x| canonical_mod_id(x) == canonical_mod_id(id))
+            {
+                missing_ids.push(id.clone());
+            }
+        }
+    }
+    missing_ids.truncate(20);
+    if !missing_ids.is_empty() {
+        let futures: Vec<_> = missing_ids
+            .iter()
+            .map(|id| {
+                let id = id.clone();
+                let http = http.clone();
+                async move {
+                    let result = crate::modpack::resolve_project_ref(&http, &id).await;
+                    (canonical_mod_id(&id), result)
+                }
+            })
+            .collect();
+        let mut lookup_map: HashMap<String, Result<String, String>> = HashMap::new();
+        for (id, result) in futures_util::future::join_all(futures).await {
+            lookup_map.insert(id, result);
+        }
+        for f in report.findings.iter_mut() {
+            if f.code != "missing_required_dependency" {
+                continue;
+            }
+            let Some(missing) = f.missing_mod.clone() else { continue };
+            let canon = canonical_mod_id(&missing);
+            if let Some(Err(err)) = lookup_map.get(&canon) {
+                let unlisted = err.contains("не найден");
+                f.severity = "warning".to_string();
+                if unlisted {
+                    f.code = "missing_dependency_unlisted".to_string();
+                    f.title = "Зависимость не найдена на Modrinth".to_string();
+                    f.message.push_str(
+                        " На Modrinth этот мод не найден — возможно, он встроен в сборку или отсутствует в каталоге. Запуск не блокируется.",
+                    );
+                } else {
+                    f.code = "missing_dependency_unchecked".to_string();
+                    f.title = "Не удалось проверить зависимость".to_string();
+                    f.message.push_str(&format!(
+                        " Не удалось проверить наличие на Modrinth ({err}). Запуск не блокируется."
+                    ));
+                }
+                f.missing_mod = None;
+            }
+        }
+    }
+
     if active.is_empty() {
+        report.findings = sorted_findings(report.findings);
         return report;
     }
     let installed = content::scan_installed(instance_dir);
@@ -1258,5 +1666,129 @@ displayName="Example Mod"
         assert!(findings.iter().any(|f| f.code == "duplicate_purpose"));
         assert!(findings.iter().any(|f| f.code == "server_only_mod"));
         assert!(findings.iter().any(|f| f.code == "low_memory"));
+    }
+
+    #[test]
+    fn id_normalization_and_aliases_merge_equivalent_ids() {
+        assert_eq!(normalize_mod_id(" Cloth_Config "), "cloth-config");
+        assert_eq!(normalize_mod_id("mod_menu"), "mod-menu");
+        assert_eq!(canonical_mod_id("cloth_config"), "cloth-config");
+        assert_eq!(canonical_mod_id("clothconfig"), "cloth-config");
+        assert_eq!(canonical_mod_id("fabric_api"), "fabric-api");
+        assert_eq!(canonical_mod_id("quilted_fabric_api"), "fabric-api");
+        assert_eq!(canonical_mod_id("mod_menu"), "modmenu");
+        assert_eq!(canonical_mod_id("architectury"), "architectury-api");
+        assert_eq!(canonical_mod_id("fabricloader"), "fabricloader");
+        assert_eq!(canonical_mod_id("fabric"), "fabric");
+        assert!(is_builtin_dep("fabricloader"));
+        assert!(!is_builtin_dep("fabric_api"));
+        let mut lib = parse_fabric_json(r#"{"id":"cloth_config","name":"Cloth Config","version":"1"}"#).unwrap();
+        lib.file = "cloth.jar".into();
+        let mut mod_a = parse_fabric_json(r#"{"id":"example","name":"Example","version":"1","depends":{"cloth-config":"*"}}"#).unwrap();
+        mod_a.file = "example.jar".into();
+        let findings = analyze_mods(&[mod_a, lib], &profile("fabric", "1.21.1", 4096));
+        assert!(!findings.iter().any(|f| f.code == "missing_required_dependency"));
+    }
+
+    #[test]
+    fn forge_toml_collects_multiple_mods_as_provides() {
+        let raw = r#"
+modLoader="javafml"
+[[mods]]
+modId="mainmod"
+version="1.0"
+displayName="Main Mod"
+[[mods]]
+modId="companionlib"
+version="1.0"
+displayName="Companion Lib"
+"#;
+        let m = parse_forge_toml(raw, LoaderKind::Forge).unwrap();
+        assert_eq!(m.id, "mainmod");
+        assert_eq!(m.provides, vec!["companionlib".to_string()]);
+    }
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, zip_bytes(entries)).unwrap();
+    }
+
+    #[test]
+    fn nested_jars_supply_provides_and_dependencies() {
+        let dir = std::env::temp_dir().join(format!(
+            "vibauncher-compat-nested-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let nested = zip_bytes(&[(
+            "fabric.mod.json",
+            br#"{"id":"fabric-api","name":"Fabric API","version":"0.100"}"#,
+        )]);
+        let outer = zip_bytes(&[
+            (
+                "fabric.mod.json",
+                br#"{"id":"wrapper","name":"Wrapper","version":"1","depends":{"fabric_api":"*"}}"#,
+            ),
+            ("META-INF/jars/fabric-api.jar", &nested),
+        ]);
+        let path = dir.join("mods").join("wrapper.jar");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &outer).unwrap();
+        let m = parse_jar(&path, "wrapper.jar");
+        assert_eq!(m.id, "wrapper");
+        assert!(m.provides.iter().any(|p| canonical_mod_id(p) == "fabric-api"));
+        assert!(m.bundled.iter().any(|p| canonical_mod_id(p) == "fabric-api"));
+        let findings = analyze_mods(&[m], &profile("fabric", "1.21.1", 4096));
+        assert!(!findings.iter().any(|f| f.code == "missing_required_dependency"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirmation_is_tied_to_mods_fingerprint() {
+        let dir = std::env::temp_dir().join(format!(
+            "vibauncher-compat-confirm-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let instance = dir.join("instance");
+        let data = dir.join("data");
+        write_zip(
+            &instance.join("mods").join("mod.jar"),
+            &[(
+                "fabric.mod.json",
+                br#"{"id":"mod","name":"Mod","version":"1","depends":{"ghostlib":"*"}}"#,
+            )],
+        );
+        let (_, report) = check_core(&instance, &profile("fabric", "1.21.1", 4096));
+        assert!(report.findings.iter().any(|f| {
+            f.code == "missing_required_dependency"
+                && f.missing_mod.as_deref() == Some("ghostlib")
+        }));
+        confirm_profile_missing(&data, "p1", &instance);
+        let store = load_confirmed(&data);
+        let entry = store.profiles.get("p1").expect("confirmation saved");
+        assert_eq!(entry.missing, vec!["ghostlib".to_string()]);
+        assert_eq!(entry.fingerprint, mods_fingerprint(&instance));
+
+        // Adding another mod changes the folder fingerprint.
+        write_zip(&instance.join("mods").join("other.jar"), &[("dummy.txt", b"x")]);
+        assert_ne!(mods_fingerprint(&instance), entry.fingerprint);
+
+        clear_profile_confirmed(&data, "p1");
+        assert!(!load_confirmed(&data).profiles.contains_key("p1"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

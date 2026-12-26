@@ -341,15 +341,16 @@ pub fn remove(data_dir: &Path, id: &str) -> Result<AccountsFile, String> {
     Ok(file)
 }
 
-/// Logs out the active account and removes only that entry from the list.
+/// Logs out the active account without deleting it from the saved list:
+/// live session files are cleared and the entry stays for quick switching.
 pub fn logout_active(data_dir: &Path) -> Result<AccountsFile, String> {
-    let file = load_accounts(data_dir);
+    let mut file = load_accounts(data_dir);
     if !file.active_id.is_empty() {
-        remove(data_dir, &file.active_id)
-    } else {
-        auth::logout(data_dir);
-        Ok(file)
+        file.active_id.clear();
+        save_accounts(data_dir, &file)?;
     }
+    auth::logout(data_dir);
+    Ok(file)
 }
 
 /// Forgets an account whose token was rejected without touching other accounts.
@@ -474,11 +475,20 @@ mod tests {
 
         logout_active(&dir).unwrap();
         let list = summaries(&dir);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].provider, PROVIDER_OFFLINE);
-        assert!(!list[0].active);
+        // Logging out ends the live session but keeps every saved account.
+        assert_eq!(list.len(), 2);
+        assert!(list.iter().all(|a| !a.active));
+        assert!(list.iter().any(|a| a.provider == PROVIDER_OFFLINE));
+        assert!(list.iter().any(|a| a.provider == PROVIDER_ELYBY));
         assert!(!auth::offline_auth_file_path(&dir).exists());
         assert!(!ely::has_saved(&dir));
+        // The entries can still be switched back without re-entering passwords.
+        let offline = list.iter().find(|a| a.provider == PROVIDER_OFFLINE).unwrap();
+        let entry = find(&dir, &offline.id).unwrap();
+        write_active_files(&dir, &entry).unwrap();
+        set_active_id(&dir, &offline.id).unwrap();
+        assert!(auth::offline_auth_file_path(&dir).is_file());
+        assert!(summaries(&dir).iter().any(|a| a.active && a.id == offline.id));
         let _ = fs::remove_dir_all(&dir);
     }
 }
