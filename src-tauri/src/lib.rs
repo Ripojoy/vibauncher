@@ -26,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use serde::Serialize;
 use tauri::menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -2362,8 +2363,66 @@ fn plan_modpack(
     goal: String,
     tier: String,
     loader: String,
+    total_ram_mb: Option<u64>,
+    cpu_cores: Option<u32>,
+    gpu_discrete: Option<bool>,
 ) -> Result<Vec<modpack::CatalogMod>, String> {
-    modpack::plan_modpack(&goal, &tier, &loader)
+    modpack::plan_modpack_for_hardware(
+        &goal,
+        &tier,
+        &loader,
+        total_ram_mb,
+        cpu_cores,
+        gpu_discrete,
+    )
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InstallMissingModResult {
+    summary: modpack::ModpackInstallSummary,
+    report: compat::CompatReport,
+}
+
+#[tauri::command]
+async fn install_missing_mod(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+    mod_id: String,
+) -> Result<InstallMissingModResult, String> {
+    let game_dir = default_game_dir(&app);
+    let dir = data_dir(&app)?;
+    let profile = resolve_profile(&app, profile_id.as_deref());
+    let instance_dir = profiles::instance_dir(&game_dir, &profile);
+    let summary = modpack::install_missing_mod(
+        &state.http,
+        &game_dir,
+        &dir,
+        &instance_dir,
+        &profile.id,
+        &profile.loader,
+        &profile.game_version,
+        &mod_id,
+    )
+    .await;
+    let report = compat::check_profile_compat(&state.http, &instance_dir, &profile).await;
+    Ok(InstallMissingModResult { summary, report })
+}
+
+/// Latest diagnosis for the logs window (used right after a crash/failed launch).
+#[tauri::command]
+fn latest_crash_diagnosis(
+    app: AppHandle,
+    profile_id: Option<String>,
+) -> Result<Option<crashes::CrashEntry>, String> {
+    let data = data_dir(&app)?;
+    let game_dir = default_game_dir(&app);
+    let profile = resolve_profile(&app, profile_id.as_deref());
+    let instance_dir = profiles::instance_dir(&game_dir, &profile);
+    let sessions = stats::sessions(&data);
+    let mut entries = crashes::list_crashes(&instance_dir, &sessions, &profile.id);
+    Ok(entries.drain(..).next())
 }
 
 #[tauri::command]
@@ -2645,6 +2704,8 @@ pub fn run() {
             check_profile_compat,
             get_system_specs,
             plan_modpack,
+            install_missing_mod,
+            latest_crash_diagnosis,
             install_modpack_mods,
             check_game_files,
             repair_game_files,

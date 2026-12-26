@@ -33,6 +33,28 @@
       </div>
     </header>
 
+    <section class="logs-diagnosis" id="logsDiagnosis" hidden aria-live="polite">
+      <div class="logs-diagnosis-head">
+        <span class="logs-diagnosis-icon" aria-hidden="true">🩺</span>
+        <strong class="logs-diagnosis-title" id="logsDiagnosisTitle">Диагноз сбоя</strong>
+        <span class="logs-diagnosis-reason" id="logsDiagnosisReason" hidden></span>
+        <button
+          type="button"
+          class="logs-btn small"
+          id="logsDiagnosisClose"
+          title="Скрыть панель до следующего сбоя"
+        >
+          Скрыть
+        </button>
+      </div>
+      <p class="logs-diagnosis-summary" id="logsDiagnosisSummary"></p>
+      <p class="logs-diagnosis-culprit" id="logsDiagnosisCulprit" hidden></p>
+      <p class="logs-diagnosis-advice" id="logsDiagnosisAdvice" hidden></p>
+      <div class="logs-diagnosis-actions" id="logsDiagnosisActions" hidden></div>
+      <p class="logs-diagnosis-status" id="logsDiagnosisStatus" hidden></p>
+      <pre class="logs-diagnosis-details" id="logsDiagnosisDetails" hidden></pre>
+    </section>
+
     <main class="logs-view" id="logsView" tabindex="0">
       <div class="logs-lines" id="logsLines"></div>
       <div class="logs-empty" id="logsEmpty">

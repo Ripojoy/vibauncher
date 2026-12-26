@@ -386,6 +386,7 @@ let dialogResolver = null;
 function closeDialog(result) {
   const modal = $('dialogModal');
   if (modal) modal.hidden = true;
+  navNotifyModalClosed('dialogModal');
   const resolve = dialogResolver;
   dialogResolver = null;
   if (resolve) resolve(result);
@@ -421,6 +422,7 @@ function uiDialog(opts = {}) {
   $('dialogError').textContent = '';
 
   modal.hidden = false;
+  navRegisterModal('dialogModal', () => uiDialog(opts));
   setTimeout(() => {
     if (input) {
       inputEl.focus();
@@ -511,10 +513,181 @@ function profileLaunchVersion(profile) {
 }
 
 // ---------------------------------------------------------------------------
+// Navigation history + mouse side buttons (Stage 10)
+// ---------------------------------------------------------------------------
+const NAV_HISTORY_LIMIT = 100;
+let navHistory = [{ kind: 'view', view: 'builds', buildId: null }];
+let navIndex = 0;
+let navApplying = false;
+const navModalOpeners = new Map();
+
+const NAV_MODAL_IDS = [
+  'dialogModal',
+  'logModal',
+  'tileCustomizeModal',
+  'buildChooserModal',
+  'accountModal',
+  'buildContextMenu',
+  'versionsModal',
+  'profileModal',
+  'modpackWizard',
+  'onboardingModal',
+  'commandPalette',
+  'serverModal',
+  'screenshotModal',
+];
+
+function navCurrentEntry() {
+  return navHistory[navIndex] || null;
+}
+
+function navSameEntry(a, b) {
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'view') return a.view === b.view && (a.buildId || null) === (b.buildId || null);
+  if (a.kind === 'build') return a.profileId === b.profileId;
+  if (a.kind === 'modal') return a.id === b.id;
+  return false;
+}
+
+function navPush(entry) {
+  if (navApplying || !entry) return;
+  if (navSameEntry(navCurrentEntry(), entry)) return;
+  navHistory = navHistory.slice(0, navIndex + 1);
+  navHistory.push(entry);
+  if (navHistory.length > NAV_HISTORY_LIMIT) navHistory.shift();
+  navIndex = navHistory.length - 1;
+}
+
+function navRegisterModal(id, opener) {
+  if (!id) return;
+  if (typeof opener === 'function') navModalOpeners.set(id, opener);
+  if (navApplying) return;
+  const current = navCurrentEntry();
+  if (current && current.kind === 'modal' && current.id === id) return;
+  const openModal = navHistory
+    .slice(0, navIndex + 1)
+    .reverse()
+    .find((e) => e && e.kind === 'modal' && e.id === id);
+  if (openModal) return;
+  navPush({ kind: 'modal', id });
+}
+
+function navNotifyModalClosed(id) {
+  if (navApplying) return;
+  const current = navCurrentEntry();
+  if (current && current.kind === 'modal' && current.id === id && navIndex > 0) {
+    navIndex -= 1;
+  }
+}
+
+function navOnViewChanged(view) {
+  navPush({ kind: 'view', view, buildId: null });
+}
+
+function closeAllNavModals() {
+  if ($('commandPalette') && !$('commandPalette').hidden) closeCommandPalette();
+  if ($('dialogModal') && !$('dialogModal').hidden) closeDialog($('dialogInput') && !$('dialogInput').hidden ? null : false);
+  if ($('logModal') && !$('logModal').hidden) closeLogModal();
+  if ($('tileCustomizeModal') && !$('tileCustomizeModal').hidden) closeTileCustomize();
+  if ($('buildChooserModal') && !$('buildChooserModal').hidden) closeBuildChooser();
+  if ($('accountModal') && !$('accountModal').hidden) closeAccountModal();
+  if ($('buildContextMenu') && !$('buildContextMenu').hidden) closeBuildContextMenu();
+  if ($('versionsModal') && !$('versionsModal').hidden) closeVersionsModal();
+  if ($('profileModal') && !$('profileModal').hidden) closeEditor();
+  if ($('modpackWizard') && !$('modpackWizard').hidden) closeModpackWizard(true);
+  if ($('onboardingModal') && !$('onboardingModal').hidden) finishOnboarding();
+  if ($('serverModal') && !$('serverModal').hidden) closeServerEditor();
+  if ($('screenshotModal') && !$('screenshotModal').hidden) closeScreenshotLightbox();
+}
+
+function navApplyEntry(entry) {
+  if (!entry) return;
+  navApplying = true;
+  try {
+    closeAllNavModals();
+    if (entry.kind === 'view') {
+      selectedBuildId = null;
+      setView(entry.view);
+    } else if (entry.kind === 'build') {
+      selectedBuildId = entry.profileId;
+      if (currentView !== 'builds') setView('builds');
+      else renderBuildsView();
+      const view = $('view-builds');
+      if (view && typeof view.scrollIntoView === 'function') {
+        view.scrollIntoView({ block: 'start' });
+      }
+    } else if (entry.kind === 'modal') {
+      const opener = navModalOpeners.get(entry.id);
+      if (opener) {
+        try {
+          opener();
+        } catch (_) {}
+      }
+    }
+  } finally {
+    navApplying = false;
+  }
+}
+
+function navBack() {
+  if (navIndex <= 0) return;
+  navIndex -= 1;
+  navApplyEntry(navCurrentEntry());
+}
+
+function navForward() {
+  if (navIndex >= navHistory.length - 1) return;
+  navIndex += 1;
+  navApplyEntry(navCurrentEntry());
+}
+
+function isTypingTarget(target) {
+  if (!(target instanceof Element)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = String(target.type || 'text').toLowerCase();
+    return !['button', 'checkbox', 'radio', 'submit', 'reset', 'file', 'range', 'color'].includes(type);
+  }
+  return false;
+}
+
+window.addEventListener(
+  'mousedown',
+  (e) => {
+    if (e.button === 3 || e.button === 4) e.preventDefault();
+  },
+  true
+);
+
+window.addEventListener(
+  'mouseup',
+  (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (isTypingTarget(e.target)) return;
+    if (e.button === 3) navBack();
+    else navForward();
+  },
+  true
+);
+
+window.addEventListener(
+  'auxclick',
+  (e) => {
+    if (e.button === 3 || e.button === 4) e.preventDefault();
+  },
+  true
+);
+
+// ---------------------------------------------------------------------------
 // Navigation
 // ---------------------------------------------------------------------------
 function setView(view) {
   currentView = view;
+  navOnViewChanged(view);
   document.querySelectorAll('.view').forEach((el) => {
     el.hidden = el.id !== `view-${view}`;
   });
@@ -718,13 +891,17 @@ async function removeSavedAccount(acc) {
 
 function openAccountModal() {
   const modal = $('accountModal');
-  if (modal) modal.hidden = false;
+  if (modal) {
+    modal.hidden = false;
+    navRegisterModal('accountModal', () => openAccountModal());
+  }
   resetElyForm(false);
   loadSavedAccounts();
 }
 function closeAccountModal() {
   const modal = $('accountModal');
   if (modal) modal.hidden = true;
+  navNotifyModalClosed('accountModal');
   resetElyForm(true);
 }
 
@@ -1600,6 +1777,7 @@ function openEditor(profile, base) {
   editorJavaEnsure = null;
   $('saveProfileBtn').disabled = false;
   $('profileModal').hidden = false;
+  navRegisterModal('profileModal', () => openEditor(profile, base));
   if (p.loader && p.loader !== 'vanilla') {
     refreshLoaderVersions(p.loaderVersion);
   } else {
@@ -1652,6 +1830,7 @@ if ($('pfRecommendRamBtn')) {
 function closeEditor() {
   editingProfileId = null;
   $('profileModal').hidden = true;
+  navNotifyModalClosed('profileModal');
   loaderSeq++;
   clearTimeout(editorJavaTimer);
   editorJavaTimer = null;
@@ -1847,6 +2026,82 @@ function hideLaunchProgress() {
   if (label) label.textContent = '';
 }
 
+async function runPreLaunchCompatCheck(profile) {
+  try {
+    let report = await invoke('check_profile_compat', { profileId: profile.id });
+    const attempted = new Set();
+    for (let round = 0; round < 6; round += 1) {
+      const errors = ((report && report.findings) || []).filter((f) => f.severity === 'error');
+      if (!errors.length) return true;
+      const missing = errors.filter((f) => f.missingMod && !attempted.has(f.missingMod));
+      if (missing.length) {
+        const unique = [];
+        const seen = new Set();
+        for (const f of missing) {
+          if (seen.has(f.missingMod)) continue;
+          seen.add(f.missingMod);
+          unique.push(f);
+        }
+        const preview = unique
+          .slice(0, 6)
+          .map((f) => `• ${f.title}: ${f.message}`)
+          .join('\n');
+        const ok = await uiConfirm(
+          `Перед запуском не хватает зависимостей модов (${unique.length}):\n\n${preview}${unique.length > 6 ? '\n…' : ''}\n\nУстановить их с Modrinth вместе с зависимостями и повторить проверку?`,
+          {
+            title: 'Отсутствуют зависимости модов',
+            confirmLabel: 'Установить и проверить',
+            cancelLabel: 'Не запускать',
+            danger: false,
+          }
+        );
+        if (!ok) return false;
+        let installed = 0;
+        let failed = 0;
+        for (const f of unique) {
+          attempted.add(f.missingMod);
+          try {
+            const res = await invoke('install_missing_mod', {
+              profileId: profile.id,
+              modId: f.missingMod,
+            });
+            const summary = (res && res.summary) || {};
+            installed += Number(summary.installed) || 0;
+            failed += Number(summary.failed) || 0;
+          } catch (_) {
+            failed += 1;
+          }
+        }
+        if (installed > 0) {
+          toast(
+            `Установлено модов и зависимостей: ${installed}${failed ? `, с ошибкой: ${failed}` : ''}. Проверка повторена.`,
+            failed ? 'error' : 'success'
+          );
+          invalidateProfileExtras(profile.id);
+          if (currentView === 'builds') renderBuildsView();
+        } else {
+          toast('Не удалось установить недостающие зависимости.', 'error');
+        }
+        try {
+          report = await invoke('check_profile_compat', { profileId: profile.id });
+        } catch (_) {
+          return true;
+        }
+        continue;
+      }
+      const preview = errors.slice(0, 5).map((f) => `• ${f.title}: ${f.message}`).join('\n');
+      const ok = await uiConfirm(
+        `Проверка нашла критичные проблемы (${errors.length}):\n\n${preview}${errors.length > 5 ? '\n…' : ''}\n\nВсё равно запустить игру?`,
+        { title: 'Проблемы совместимости модов', confirmLabel: 'Всё равно запустить', danger: true }
+      );
+      return ok;
+    }
+    return true;
+  } catch (_) {
+    return true;
+  }
+}
+
 async function playGame(quickPlay = null) {
   if (playBusy) return;
   if (!loggedIn || !javaOk) {
@@ -1860,18 +2115,8 @@ async function playGame(quickPlay = null) {
     profile.loader &&
     !['vanilla', 'optifine'].includes(String(profile.loader).toLowerCase())
   ) {
-    try {
-      const report = await invoke('check_profile_compat', { profileId: profile.id });
-      const errors = ((report && report.findings) || []).filter((f) => f.severity === 'error');
-      if (errors.length) {
-        const preview = errors.slice(0, 5).map((f) => `• ${f.title}: ${f.message}`).join('\n');
-        const ok = await uiConfirm(
-          `Проверка нашла критичные проблемы (${errors.length}):\n\n${preview}${errors.length > 5 ? '\n…' : ''}\n\nВсё равно запустить игру?`,
-          { title: 'Проблемы совместимости модов', confirmLabel: 'Всё равно запустить', danger: true }
-        );
-        if (!ok) return;
-      }
-    } catch (_) {}
+    const proceed = await runPreLaunchCompatCheck(profile);
+    if (!proceed) return;
   }
   playBusy = true;
   updatePlayState();
@@ -2754,6 +2999,7 @@ function closeBuildChooser() {
   buildChooserState.seq++;
   const modal = $('buildChooserModal');
   if (modal) modal.hidden = true;
+  navNotifyModalClosed('buildChooserModal');
 }
 
 function renderBuildChooserIcon(project) {
@@ -2863,6 +3109,7 @@ async function openBuildChooser(project, kind) {
   list.innerHTML = '<div class="loading-state">Проверка совместимости сборок…</div>';
   renderBuildChooserIcon(project);
   modal.hidden = false;
+  navRegisterModal('buildChooserModal', () => openBuildChooser(project, kind));
 
   const profiles = profilesState.profiles.slice();
   if (profiles.length === 0) {
@@ -3942,6 +4189,7 @@ function openVersionsModal(project) {
   $('versionsSubtitle').textContent = subParts.filter(Boolean).join(' • ');
   setVersionsProjectIcon(project.iconUrl || '', project.title || '');
   $('versionsModal').hidden = false;
+  navRegisterModal('versionsModal', () => openVersionsModal(project));
   $('versionsProgress').hidden = true;
   $('buildsProgress').hidden = true;
   setInstallTabVisible(true);
@@ -3982,6 +4230,7 @@ function openVersionChooser(info) {
   $('versionsSubtitle').textContent = `${KIND_LABEL[info.kind] || 'Контент'} • сборка «${profile.name}» (${profile.gameVersion}${loaderText}) • смена версии`;
   setVersionsProjectIcon(info.iconUrl || '', info.projectTitle || '');
   $('versionsModal').hidden = false;
+  navRegisterModal('versionsModal', () => openVersionChooser(info));
   $('versionsProgress').hidden = true;
   $('buildsProgress').hidden = true;
   setInstallTabVisible(false);
@@ -4003,6 +4252,7 @@ function closeVersionsModal() {
   if (contentState.installing) return;
   contentState.versionsSeq++;
   $('versionsModal').hidden = true;
+  navNotifyModalClosed('versionsModal');
   setInstallTabVisible(true);
   resetVersionsContext();
 }
@@ -4490,8 +4740,18 @@ function createBuildTile(profile) {
 function openBuildDetail(profileId) {
   if (!profilesState.profiles.some((p) => p.id === profileId)) return;
   selectedBuildId = profileId;
-  if (currentView !== 'builds') setView('builds');
-  else renderBuildsView();
+  if (currentView !== 'builds') {
+    const wasApplying = navApplying;
+    navApplying = true;
+    try {
+      setView('builds');
+    } finally {
+      navApplying = wasApplying;
+    }
+  } else {
+    renderBuildsView();
+  }
+  navPush({ kind: 'build', profileId });
   const view = $('view-builds');
   if (view && typeof view.scrollIntoView === 'function') {
     view.scrollIntoView({ block: 'start' });
@@ -4499,6 +4759,16 @@ function openBuildDetail(profileId) {
 }
 
 function closeBuildDetail() {
+  const current = navCurrentEntry();
+  if (
+    !navApplying &&
+    current &&
+    current.kind === 'build' &&
+    current.profileId === selectedBuildId &&
+    navIndex > 0
+  ) {
+    navIndex -= 1;
+  }
   selectedBuildId = null;
   renderBuildsView();
 }
@@ -4517,12 +4787,14 @@ function openTileCustomize(profileId) {
   tileCustomizeProfileId = profile.id;
   tileCustomizeDraft = { ...getBuildTile(profile) };
   modal.hidden = false;
+  navRegisterModal('tileCustomizeModal', () => openTileCustomize(profileId));
   renderTileCustomizeModal();
 }
 
 function closeTileCustomize() {
   const modal = $('tileCustomizeModal');
   if (modal) modal.hidden = true;
+  navNotifyModalClosed('tileCustomizeModal');
   tileCustomizeProfileId = null;
   tileCustomizeDraft = null;
 }
@@ -5108,6 +5380,7 @@ function openServerEditor(profile, existing) {
   $('serverSaveBtn').textContent = 'Сохранить';
   showServerEditorError('');
   modal.hidden = false;
+  navRegisterModal('serverModal', () => openServerEditor(profile, existing));
   setTimeout(() => {
     if (!serverEditor) return;
     (existing ? $('serverNameInput') : $('serverIpInput')).focus();
@@ -5116,7 +5389,9 @@ function openServerEditor(profile, existing) {
 
 function closeServerEditor() {
   serverEditor = null;
-  if ($('serverModal')) $('serverModal').hidden = true;
+  const modal = $('serverModal');
+  if (modal && !modal.hidden) navNotifyModalClosed('serverModal');
+  if (modal) modal.hidden = true;
   showServerEditorError('');
 }
 
@@ -5245,11 +5520,13 @@ function openScreenshotLightbox(profile, shot) {
   $('screenshotModalImg').src = shot.preview;
   $('screenshotModalImg').alt = shot.name;
   $('screenshotModal').hidden = false;
+  navRegisterModal('screenshotModal', () => openScreenshotLightbox(profile, shot));
 }
 
 function closeScreenshotLightbox() {
   screenshotLightbox = null;
   const modal = $('screenshotModal');
+  if (modal && !modal.hidden) navNotifyModalClosed('screenshotModal');
   if (modal) modal.hidden = true;
   if ($('screenshotModalImg')) $('screenshotModalImg').removeAttribute('src');
 }
@@ -5524,21 +5801,10 @@ async function setContentEnabled(profile, def, item, enabled, button) {
   }
 }
 
-async function applyContentUpdate(profile, def, item, update, button) {
-  if (buildUpdateBusy) {
-    toast('Другое обновление уже устанавливается, подождите…');
-    return;
-  }
+async function performContentUpdate(profile, def, item, update, options = {}) {
+  const button = options.button || null;
+  const quiet = !!options.quiet;
   const label = item.title || update.title || item.name;
-  const targetVersion = update.latestVersionNumber || update.latestName || update.latestVersionId;
-  const disabledNote = item.disabled ? ' Мод останется отключённым.' : '';
-  const ok = await uiConfirm(
-    `Обновить «${label}» до версии ${targetVersion}? Текущий файл будет заменён.${disabledNote}`,
-    { title: 'Обновить файл?', confirmLabel: 'Обновить', danger: false }
-  );
-  if (!ok) return;
-
-  buildUpdateBusy = true;
   const oldText = button ? button.textContent : '';
   if (button) {
     button.disabled = true;
@@ -5594,17 +5860,136 @@ async function applyContentUpdate(profile, def, item, update, button) {
         0
       );
     }
-    refreshInstalledIndex(profile.id).catch(() => {});
-    toast(result && result.message ? result.message : `«${label}» обновлён.`, 'success');
+    if (!quiet) {
+      toast(result && result.message ? result.message : `«${label}» обновлён.`, 'success');
+    }
     await afterContentInstall(result, profile);
+    return { ok: true, label };
   } catch (err) {
     if (button && button.isConnected) {
       button.disabled = false;
       button.textContent = oldText || 'Обновить';
     }
-    toast(`Не удалось обновить «${label}»: ${errorText(err)}`, 'error');
+    if (!quiet) toast(`Не удалось обновить «${label}»: ${errorText(err)}`, 'error');
+    return { ok: false, label, error: errorText(err) };
+  }
+}
+
+async function applyContentUpdate(profile, def, item, update, button) {
+  if (buildUpdateBusy) {
+    toast('Другое обновление уже устанавливается, подождите…');
+    return;
+  }
+  const label = item.title || update.title || item.name;
+  const targetVersion = update.latestVersionNumber || update.latestName || update.latestVersionId;
+  const disabledNote = item.disabled ? ' Мод останется отключённым.' : '';
+  const ok = await uiConfirm(
+    `Обновить «${label}» до версии ${targetVersion}? Текущий файл будет заменён.${disabledNote}`,
+    { title: 'Обновить файл?', confirmLabel: 'Обновить', danger: false }
+  );
+  if (!ok) return;
+  buildUpdateBusy = true;
+  try {
+    await performContentUpdate(profile, def, item, update, { button });
   } finally {
     buildUpdateBusy = false;
+  }
+}
+
+async function applyAllContentUpdates(profile, def, items, button) {
+  if (buildUpdateBusy) {
+    toast('Обновление уже выполняется, подождите…');
+    return;
+  }
+  const tasks = [];
+  for (const item of items) {
+    const update = updateForItem(profile.id, def.kind, item);
+    if (update) tasks.push({ item, update });
+  }
+  if (!tasks.length) {
+    toast('Доступных обновлений нет.');
+    return;
+  }
+  const preview = tasks
+    .slice(0, 15)
+    .map(
+      ({ item, update }) =>
+        `• ${item.title || update.title || item.name} → ${update.latestVersionNumber || update.latestName || update.latestVersionId}`
+    )
+    .join('\n');
+  const more = tasks.length > 15 ? `\n…и ещё ${tasks.length - 15}` : '';
+  const ok = await uiConfirm(
+    `Обновить все доступные файлы (${tasks.length})?\n\n${preview}${more}\n\nСтарые версии будут заменены по очереди. Отключённые моды останутся отключёнными.`,
+    { title: 'Обновить всё?', confirmLabel: `Обновить (${tasks.length})`, danger: false }
+  );
+  if (!ok) return;
+  if (buildUpdateBusy) {
+    toast('Обновление уже выполняется, подождите…');
+    return;
+  }
+
+  const updated = [];
+  let failed = [];
+  const runBatch = async (batch) => {
+    buildUpdateBusy = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = 'Обновление…';
+    }
+    try {
+      for (const task of batch) {
+        const res = await performContentUpdate(profile, def, task.item, task.update, { quiet: true });
+        if (res.ok) updated.push(res.label);
+        else failed.push({ label: res.label, error: res.error });
+      }
+    } finally {
+      buildUpdateBusy = false;
+    }
+  };
+
+  try {
+    await runBatch(tasks);
+    while (failed.length) {
+      const failedText = failed
+        .slice(0, 10)
+        .map((f) => `• ${f.label}: ${f.error}`)
+        .join('\n');
+      const failedMore = failed.length > 10 ? `\n…и ещё ${failed.length - 10}` : '';
+      const retry = await uiConfirm(
+        `Обновлено: ${updated.length} из ${tasks.length}. Не удалось обновить: ${failed.length}.\n\n${failedText}${failedMore}\n\nПовторить обновление неудачных файлов?`,
+        { title: 'Обновление завершено', confirmLabel: 'Повторить неудачные', cancelLabel: 'Закрыть', danger: false }
+      );
+      if (!retry) break;
+      const retryTasks = tasks.filter((task) => {
+        const label = task.item.title || task.update.title || task.item.name;
+        return failed.some((f) => f.label === label);
+      });
+      if (!retryTasks.length) break;
+      const freshFailed = [];
+      failed = freshFailed;
+      buildUpdateBusy = true;
+      try {
+        for (const task of retryTasks) {
+          const res = await performContentUpdate(profile, def, task.item, task.update, { quiet: true });
+          if (res.ok) updated.push(res.label);
+          else failed.push({ label: res.label, error: res.error });
+        }
+      } finally {
+        buildUpdateBusy = false;
+      }
+    }
+    if (!failed.length) {
+      toast(`Обновлено файлов: ${tasks.length}.`, 'success');
+    } else {
+      toast(`Обновлено: ${updated.length}, ошибок: ${failed.length}.`, 'error');
+    }
+  } finally {
+    buildUpdateBusy = false;
+    if (button && button.isConnected) {
+      button.disabled = false;
+    }
+    refreshInstalledIndex(profile.id).catch(() => {});
+    if (currentView === 'builds') renderBuildsView();
   }
 }
 
@@ -5825,6 +6210,18 @@ function buildContentSection(profile, def, rawItems, ui) {
     'Найти на Modrinth новые версии установленных файлов, совместимые с версией игры и загрузчиком этой сборки';
   updButton.addEventListener('click', () => checkBuildUpdates(profile));
   tools.appendChild(updButton);
+  const kindUpdateMap = kindUpdatesFor(profile.id, def.kind);
+  const updateCount = kindUpdateMap ? kindUpdateMap.size : 0;
+  if (updateCount > 0 && items.length > 0) {
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'btn small primary build-updates-all-btn';
+    allBtn.textContent = `⬇ Обновить всё (${updateCount})`;
+    allBtn.title = 'Обновить все доступные файлы этого раздела по очереди: подтверждение со списком, отчёт об итогах и повтор для неудачных';
+    allBtn.disabled = updLoading || buildUpdateBusy;
+    allBtn.addEventListener('click', () => applyAllContentUpdates(profile, def, items, allBtn));
+    tools.appendChild(allBtn);
+  }
   tools.hidden = items.length === 0;
 
   const hint = document.createElement('div');
@@ -5918,7 +6315,7 @@ function buildContentSection(profile, def, rawItems, ui) {
           profile.loader && profile.loader !== 'vanilla'
             ? ` · ${loaderName(profile.loader)}`
             : '';
-        box.textContent = `Доступны обновления: ${count} (Minecraft ${profile.gameVersion || '—'}${loaderNote}). Нажмите «Обновить» у нужного файла — новая версия установится вместо старой.`;
+        box.textContent = `Доступны обновления: ${count} (Minecraft ${profile.gameVersion || '—'}${loaderNote}). Нажмите «Обновить» у нужного файла или «Обновить всё», чтобы установить новые версии вместо старых.`;
       } else {
         box.textContent =
           'Обновлений не найдено: установлены последние совместимые версии. Локальные файлы без привязки к Modrinth не проверяются.';
@@ -6474,6 +6871,15 @@ function buildCompatTab(profile, st) {
     head.appendChild(uiEl('strong', '', f.title));
     card.appendChild(head);
     card.appendChild(uiEl('p', 'small compat-finding-message', f.message));
+    if (f.missingMod) {
+      const actionRow = uiEl('div', 'compat-finding-actions');
+      const installBtn = uiEl('button', 'btn small primary compat-install-btn', '⬇ Установить');
+      installBtn.type = 'button';
+      installBtn.title = `Установить «${f.missingMod}» с Modrinth вместе с зависимостями и повторить проверку`;
+      installBtn.addEventListener('click', () => installMissingModForCompat(profile, f, installBtn));
+      actionRow.appendChild(installBtn);
+      card.appendChild(actionRow);
+    }
     if (Array.isArray(f.mods) && f.mods.length) {
       const modsWrap = uiEl('div', 'compat-finding-mods');
       for (const raw of f.mods) {
@@ -6506,6 +6912,38 @@ function buildCompatTab(profile, st) {
   }
   frag.appendChild(list);
   return frag;
+}
+
+async function installMissingModForCompat(profile, finding, btn) {
+  if (!profile || !finding || !finding.missingMod) return;
+  const modId = finding.missingMod;
+  const label = btn ? btn.textContent : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Установка…';
+  }
+  try {
+    const result = await invoke('install_missing_mod', {
+      profileId: profile.id,
+      modId,
+    });
+    const summary = (result && result.summary) || {};
+    const installed = Number(summary.installed) || 0;
+    const failed = Number(summary.failed) || 0;
+    let text = `Установлено модов и зависимостей: ${installed}`;
+    if (Number(summary.skipped)) text += `, пропущено: ${Number(summary.skipped)}`;
+    if (failed) text += `, с ошибкой: ${failed}`;
+    if (installed > 0) toast(`${text}. Проверка совместимости обновлена.`, failed > 0 ? 'error' : 'success');
+    else toast(`Не удалось установить «${modId}»${failed ? ` (ошибок: ${failed})` : ''}.`, 'error');
+    if (btn) btn.textContent = installed > 0 ? 'Установлено' : label || 'Установить';
+    runsAfterCompatChange(profile.id);
+  } catch (err) {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = label || 'Установить';
+    }
+    toast(`Не удалось установить мод: ${errorText(err)}`, 'error');
+  }
 }
 
 function runsAfterCompatChange(profileId) {
@@ -7065,11 +7503,13 @@ function openLogModal(opts) {
   }
   logModalCopyText = o.text || '';
   modal.hidden = false;
+  navRegisterModal('logModal', () => openLogModal(opts));
 }
 
 function closeLogModal() {
   const modal = $('logModal');
   if (modal) modal.hidden = true;
+  navNotifyModalClosed('logModal');
 }
 
 async function copyLogText() {
@@ -7211,6 +7651,73 @@ async function deleteCrashEntry(profile, entry) {
   }
 }
 
+async function runCrashDiagnosisAction(profile, entry, action) {
+  if (!profile || !entry || !action) return;
+  const diagnosis = entry.diagnosis || {};
+  const name = action.fileName || '';
+  if (action.kind === 'disable' || action.kind === 'delete') {
+    if (!name) {
+      toast('Не указан файл мода для этого действия.', 'error');
+      return;
+    }
+    const verb = action.kind === 'disable' ? 'Отключить' : 'Удалить';
+    const ok = await uiConfirm(
+      action.kind === 'disable'
+        ? `Отключить мод «${action.modTitle || action.modId || name}»?\n\nОн будет переименован в .disabled и перестанет загружаться.`
+        : `Удалить мод «${action.modTitle || action.modId || name}»?\n\nФайл ${name} будет удалён с диска без возможности отмены.`,
+      {
+        title: `${verb} мод`,
+        confirmLabel: verb,
+        danger: action.kind === 'delete',
+      }
+    );
+    if (!ok) return;
+  }
+  try {
+    if (action.kind === 'install') {
+      const modId = action.modId || diagnosis.missingModId;
+      if (!modId) throw new Error('Не указан идентификатор отсутствующего мода.');
+      const result = await invoke('install_missing_mod', {
+        profileId: profile.id,
+        modId,
+      });
+      const summary = (result && result.summary) || {};
+      const installed = Number(summary.installed) || 0;
+      const failed = Number(summary.failed) || 0;
+      let text = `Установлено модов и зависимостей: ${installed}`;
+      if (Number(summary.skipped)) text += `, пропущено: ${Number(summary.skipped)}`;
+      if (failed) text += `, с ошибкой: ${failed}`;
+      toast(`${text}. Проверка совместимости обновлена.`, failed > 0 && !installed ? 'error' : 'success');
+    } else if (action.kind === 'disable') {
+      await invoke('set_content_enabled', {
+        profileId: profile.id,
+        kind: 'mod',
+        name,
+        enabled: false,
+      });
+      toast(`Мод «${action.modTitle || name}» отключён.`, 'success');
+    } else if (action.kind === 'delete') {
+      await invoke('delete_installed_content', {
+        profileId: profile.id,
+        kind: 'mod',
+        name,
+      });
+      toast(`Мод «${action.modTitle || name}» удалён из сборки.`, 'success');
+    } else {
+      throw new Error('Неизвестное действие диагностики.');
+    }
+    // Refresh dependent tabs/caches; the crash report itself stays on disk.
+    invalidateProfileExtras(profile.id, 'crashes');
+    buildsState.updates.delete(profile.id);
+    if (currentView === 'builds') {
+      renderBuildsView();
+      reloadBuildExtra(profile.id, 'crashes');
+    }
+  } catch (err) {
+    toast(`Не удалось выполнить действие: ${errorText(err)}`, 'error');
+  }
+}
+
 function crashCard(profile, entry) {
   const card = uiEl('div', `crash-card crash-source-${entry.source || 'other'}`);
   const head = uiEl('div', 'crash-card-head');
@@ -7229,7 +7736,36 @@ function crashCard(profile, entry) {
   if (entry.description && entry.description !== entry.title && entry.description !== entry.exception) {
     card.appendChild(uiEl('div', 'crash-description small', entry.description));
   }
-  if (entry.advice) {
+  const diagnosis = entry.diagnosis;
+  if (diagnosis && diagnosis.summary) {
+    const box = uiEl('div', `crash-diagnosis reason-${diagnosis.reasonKind || 'unknown'}`);
+    box.appendChild(uiEl('strong', 'crash-diagnosis-summary', `🩺 ${diagnosis.summary}`));
+    if (diagnosis.culprit) {
+      box.appendChild(uiEl('div', 'crash-diagnosis-culprit small muted', `Виновник или источник: ${diagnosis.culprit}`));
+    }
+    if (diagnosis.advice) {
+      box.appendChild(uiEl('div', 'crash-diagnosis-advice small', `Что делать: ${diagnosis.advice}`));
+    }
+    const actions = Array.isArray(diagnosis.actions) ? diagnosis.actions : [];
+    if (actions.length) {
+      const row = uiEl('div', 'crash-diagnosis-actions');
+      for (const action of actions) {
+        if (!action || !action.kind) continue;
+        const btn = uiEl(
+          'button',
+          `btn small ${action.kind === 'install' ? 'primary' : action.kind === 'delete' ? 'ghost-danger' : 'tonal'}`,
+          action.label || (action.kind === 'install' ? 'Установить' : action.kind === 'disable' ? 'Отключить' : 'Удалить')
+        );
+        btn.type = 'button';
+        btn.addEventListener('click', () => runCrashDiagnosisAction(profile, entry, action));
+        row.appendChild(btn);
+      }
+      box.appendChild(row);
+    }
+    card.appendChild(box);
+  }
+  // Diagnosis already includes tailored advice; keep the legacy line only for old entries.
+  if (entry.advice && !(diagnosis && diagnosis.advice)) {
     const advice = uiEl('div', 'crash-advice small');
     advice.appendChild(uiEl('strong', null, 'Что проверить: '));
     advice.appendChild(document.createTextNode(entry.advice));
@@ -8409,7 +8945,12 @@ listen('content:progress', (event) => {
   setVersionsProgress(payload);
 });
 
-listen('content:installed', () => {
+listen('content:installed', (event) => {
+  const pid = event && event.payload && event.payload.profileId;
+  if (pid) {
+    invalidateProfileExtras(pid);
+    buildsState.updates.delete(pid);
+  }
   if (currentView === 'builds') {
     refreshBuildsView();
   }
@@ -8476,6 +9017,23 @@ const WIZARD_CATEGORIES = {
   utility: { title: 'Удобства', emoji: '🧰', cls: 'packs' },
   visual: { title: 'Графика и шейдеры (необязательно)', emoji: '🌅', cls: 'shaders' },
 };
+
+const WIZARD_PURPOSE_LABELS = {
+  solo: 'Одиночная',
+  server: 'Сервер',
+  build: 'Сборка',
+  adventure: 'Приключения',
+  pvp: 'PvP',
+};
+
+function wizardHardwareArgs(specs) {
+  const s = specs || {};
+  const args = {};
+  if (Number.isFinite(Number(s.totalRamMb))) args.totalRamMb = Number(s.totalRamMb);
+  if (Number.isFinite(Number(s.cpuCores))) args.cpuCores = Number(s.cpuCores);
+  if (typeof s.gpuDiscrete === 'boolean') args.gpuDiscrete = s.gpuDiscrete;
+  return args;
+}
 
 let wizardSpecsCache = null;
 let wizardState = createWizardState();
@@ -8638,6 +9196,7 @@ function openModpackWizard() {
   const initial = visible.find((v) => v.id === versionsState.latestRelease) || visible[0];
   wizardState.gameVersion = initial ? initial.id : versionsState.latestRelease || '';
   modal.hidden = false;
+  navRegisterModal('modpackWizard', () => openModpackWizard());
   renderWizard();
   wizardLoadSpecs().catch(() => {});
   wizardLoadVersions().catch(() => {});
@@ -8650,6 +9209,7 @@ function closeModpackWizard(force = false) {
   }
   const modal = $('modpackWizard');
   if (modal) modal.hidden = true;
+  navNotifyModalClosed('modpackWizard');
   wizardState.open = false;
 }
 
@@ -8678,6 +9238,7 @@ function ensureWizardPlan() {
     goal: wizardState.goal,
     tier: wizardState.tier,
     loader: wizardState.loader,
+    ...wizardHardwareArgs(wizardState.specs),
   })
     .then((mods) => {
       if (seq !== wizardState.planSeq) return;
@@ -8836,12 +9397,19 @@ function wizardModRowHtml(m) {
   const badges = [];
   if (m.recommended) badges.push('<span class="chip wizard-badge recommended">рекомендуется</span>');
   if (m.clientOnly) badges.push('<span class="chip wizard-badge">клиентский</span>');
+  const purposes = Array.isArray(m.purposes) ? m.purposes : [];
+  const purposeBadges = purposes
+    .filter((p) => WIZARD_PURPOSE_LABELS[p])
+    .map((p) => `<span class="chip wizard-badge wizard-purpose-badge">${wizEsc(WIZARD_PURPOSE_LABELS[p])}</span>`)
+    .join('');
+  const reason = m.reason ? `<p class="wizard-mod-reason small">💡 ${wizEsc(m.reason)}</p>` : '';
   return `
     <label class="wizard-mod-row${checked ? ' selected' : ''}">
       <input type="checkbox" data-wizard-mod="${wizEsc(m.slug)}"${checked ? ' checked' : ''} />
       <div class="wizard-mod-main">
-        <div class="wizard-mod-title"><strong>${wizEsc(m.title)}</strong>${badges.join('')}</div>
+        <div class="wizard-mod-title"><strong>${wizEsc(m.title)}</strong>${badges.join('')}${purposeBadges}</div>
         <p class="muted small">${wizEsc(m.description)}</p>
+        ${reason}
       </div>
     </label>`;
 }
@@ -8885,7 +9453,7 @@ function wizardModsHtml() {
       </section>`;
   }
   return `
-    <p class="muted small wizard-lead">Отметьте моды, которые хотите установить. Недоступные для Minecraft ${wizEsc(wizardState.gameVersion)} или загрузчика ${wizEsc(loaderName(wizardState.loader))} будут автоматически пропущены — сборка всё равно создастся.</p>
+    <p class="muted small wizard-lead">Моды подобраны под цель, уровень сборки и характеристики компьютера — конфликтующие альтернативы исключены. Недоступные для Minecraft ${wizEsc(wizardState.gameVersion)} или загрузчика ${wizEsc(loaderName(wizardState.loader))} будут автоматически пропущены, а обязательные зависимости установятся сами.</p>
     <div class="wizard-mods-toolbar">
       <span class="small">Выбрано: <strong id="wizardSelectedCount">${wizardState.selected.size}</strong> из ${plan.length}</span>
       <div class="row gap wrap">
@@ -9271,6 +9839,13 @@ function handleModpackProgress(payload) {
   if (!payload || !payload.slug) return;
   const slug = payload.slug;
   const prev = wizardState.progress.get(slug) || {};
+  if (!wizardState.installItems.some((it) => it.slug === slug)) {
+    // Required dependencies arrive as progress items beyond the initial selection.
+    wizardState.installItems.push({
+      slug,
+      title: payload.title || prev.title || slug,
+    });
+  }
   wizardState.progress.set(slug, {
     slug,
     title: payload.title || prev.title || slug,
@@ -9396,6 +9971,12 @@ async function wizardRunInstall(active, options = {}) {
     if (summary && Array.isArray(summary.items)) {
       for (const it of summary.items) {
         const prev = wizardState.progress.get(it.slug) || {};
+        if (!wizardState.installItems.some((row) => row.slug === it.slug)) {
+          wizardState.installItems.push({
+            slug: it.slug,
+            title: it.title || prev.title || it.slug,
+          });
+        }
         wizardState.progress.set(it.slug, {
           slug: it.slug,
           title: it.title || prev.title || it.slug,
@@ -9434,7 +10015,28 @@ async function startWizardInstall() {
   }
   const plan = Array.isArray(wizardState.plan) ? wizardState.plan : [];
   const chosen = plan.filter((m) => wizardState.selected.has(m.slug));
-  const name = uniqueWizardName(wizardState.name);
+  const baseName = String(wizardState.name || '').trim().slice(0, 60) || 'Оптимизированная сборка';
+  const existing = (profilesState.profiles || []).find(
+    (p) => String(p.name || '').trim().toLowerCase() === baseName.toLowerCase()
+  );
+  if (existing) {
+    const createCopy = await uiConfirm(
+      `Сборка «${existing.name || baseName}» уже существует. Создать новую сборку с другим именем («${uniqueWizardName(baseName)}») или открыть существующую?`,
+      {
+        title: 'Сборка уже существует',
+        confirmLabel: 'Создать с суффиксом',
+        cancelLabel: 'Открыть существующую',
+        danger: false,
+      }
+    );
+    if (!createCopy) {
+      closeModpackWizard(true);
+      openBuildDetail(existing.id);
+      return;
+    }
+  }
+  const name = uniqueWizardName(baseName);
+  wizardState.name = name;
   const active = {
     goal: wizardState.goal,
     tier: wizardState.tier,
@@ -9497,8 +10099,18 @@ async function startWizardQuick() {
     const latest = visible.find((v) => v.id === versionsState.latestRelease) || visible[0];
     if (!latest) throw new Error('Не удалось определить последнюю версию Minecraft.');
     wizardSetStage('Подбор оптимизаторов…');
-    const mods = await invoke('plan_modpack', { goal: 'solo', tier, loader: 'fabric' });
-    const chosen = (Array.isArray(mods) ? mods : []).filter((m) => m.category === 'performance');
+    const mods = await invoke('plan_modpack', {
+      goal: 'solo',
+      tier,
+      loader: 'fabric',
+      ...wizardHardwareArgs(specs),
+    });
+    const plan = Array.isArray(mods) ? mods : [];
+    const recommended = plan.filter((m) => m.recommended);
+    // Quick auto-optimization uses the same expanded, hardware-aware plan as
+    // the wizard: recommended performance + utilities (and visuals on strong
+    // discrete GPUs), excluding conflicting alternatives.
+    const chosen = recommended.length ? recommended : plan;
     const name = uniqueWizardName(`Автооптимизация · ${wizardTierTitle(tier)}`);
     const active = {
       goal: 'solo',
@@ -10158,6 +10770,7 @@ function openCommandPalette() {
   paletteIndex = 0;
   if ($('paletteInput')) $('paletteInput').value = '';
   modal.hidden = false;
+  navRegisterModal('commandPalette', () => openCommandPalette());
   renderPalette();
   if ($('paletteInput')) {
     $('paletteInput').focus();
@@ -10169,6 +10782,7 @@ function closeCommandPalette() {
   const modal = $('commandPalette');
   if (!modal) return;
   modal.hidden = true;
+  navNotifyModalClosed('commandPalette');
   paletteItems = [];
   paletteIndex = 0;
   if (paletteReturnFocus && typeof paletteReturnFocus.focus === 'function') {
@@ -10511,6 +11125,7 @@ function openOnboarding() {
   onboardingState.step = 0;
   onboardingState.open = true;
   modal.hidden = false;
+  navRegisterModal('onboardingModal', () => openOnboarding());
   renderOnboarding();
   if ($('onboardingNextBtn')) {
     try { $('onboardingNextBtn').focus(); } catch (_) {}
@@ -10520,7 +11135,9 @@ function openOnboarding() {
 async function finishOnboarding() {
   const wasOpen = onboardingState.open;
   onboardingState.open = false;
-  if ($('onboardingModal')) $('onboardingModal').hidden = true;
+  const modal = $('onboardingModal');
+  if (modal && !modal.hidden) navNotifyModalClosed('onboardingModal');
+  if (modal) modal.hidden = true;
   if (wasOpen && !settingsState.onboarded) {
     await persistSettings({ onboarded: true });
   }
@@ -10572,7 +11189,7 @@ let updateProgressUnlisten = null;
 function updateCurrentVersionText() {
   const tag = $('versionTag') && $('versionTag').textContent;
   if (tag) return String(tag).trim().replace(/^v/i, '');
-  return ($('readmeVersion') && $('readmeVersion').textContent) || '0.11.0';
+  return '0.12.0';
 }
 
 function setUpdateStatus(kind, text) {
@@ -10804,12 +11421,10 @@ async function applyAppVersion() {
       version = await appApi.getVersion();
     }
   } catch (_) {}
-  version = String(version || '0.11.0').trim().replace(/^v/i, '');
-  if (!version) version = '0.11.0';
+  version = String(version || '0.12.0').trim().replace(/^v/i, '');
+  if (!version) version = '0.12.0';
   const tag = $('versionTag');
   if (tag) tag.textContent = `v${version}`;
-  const readme = $('readmeVersion');
-  if (readme) readme.textContent = version;
 }
 
 (async function init() {

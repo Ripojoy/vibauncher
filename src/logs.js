@@ -1,5 +1,5 @@
 const { invoke } = window.__TAURI__.core;
-const { listen } = window.__TAURI__.event;
+const { listen, emit } = window.__TAURI__.event;
 
 const $ = (id) => document.getElementById(id);
 
@@ -15,9 +15,22 @@ const dotEl = $('logsDot');
 const countEl = $('logsCount');
 const filterInfoEl = $('logsFilterInfo');
 const bottomBtn = $('logsBottomBtn');
+const diagnosisEl = $('logsDiagnosis');
+const diagnosisTitleEl = $('logsDiagnosisTitle');
+const diagnosisReasonEl = $('logsDiagnosisReason');
+const diagnosisSummaryEl = $('logsDiagnosisSummary');
+const diagnosisCulpritEl = $('logsDiagnosisCulprit');
+const diagnosisAdviceEl = $('logsDiagnosisAdvice');
+const diagnosisActionsEl = $('logsDiagnosisActions');
+const diagnosisStatusEl = $('logsDiagnosisStatus');
+const diagnosisDetailsEl = $('logsDiagnosisDetails');
+const diagnosisCloseEl = $('logsDiagnosisClose');
 
 let totalLines = 0;
 let visibleLines = 0;
+let currentDiagnosisEntry = null;
+let diagnosisDismissedKey = '';
+let diagnosisRequestSeq = 0;
 
 function classifyLine(line) {
   if (line.startsWith('Игра аварийно завершилась')) return 'crash';
@@ -171,6 +184,218 @@ async function loadHistory() {
 }
 
 // ---------------------------------------------------------------------------
+// Crash diagnosis panel (Stage 10)
+// ---------------------------------------------------------------------------
+const DIAGNOSIS_REASON_LABELS = {
+  missing_dependency: 'Не хватает зависимости',
+  mod_culprit: 'Виновник — мод',
+  memory: 'Не хватает памяти',
+  corrupt_files: 'Повреждённые файлы',
+  drivers: 'Драйвер или графика',
+  mixin: 'Конфликт Mixin',
+  java: 'Ошибка Java или запуска',
+  launch_failed: 'Запуск не состоялся',
+  unknown: 'Сбой игры',
+};
+
+function diagnosisKey(entry) {
+  if (!entry) return '';
+  return `${entry.id || ''}|${entry.modifiedMs || ''}`;
+}
+
+function hideDiagnosis() {
+  currentDiagnosisEntry = null;
+  if (diagnosisEl) diagnosisEl.hidden = true;
+  if (diagnosisActionsEl) diagnosisActionsEl.innerHTML = '';
+  if (diagnosisStatusEl) {
+    diagnosisStatusEl.hidden = true;
+    diagnosisStatusEl.className = 'logs-diagnosis-status';
+    diagnosisStatusEl.textContent = '';
+  }
+  if (diagnosisDetailsEl) diagnosisDetailsEl.hidden = true;
+}
+
+function setDiagnosisStatus(text, isError = false) {
+  if (!diagnosisStatusEl) return;
+  diagnosisStatusEl.hidden = !text;
+  diagnosisStatusEl.textContent = text || '';
+  diagnosisStatusEl.className = `logs-diagnosis-status${isError ? ' error' : ' ok'}`;
+}
+
+function renderDiagnosis(entry) {
+  if (!diagnosisEl) return;
+  const diagnosis = entry && entry.diagnosis;
+  if (!entry || !diagnosis || !diagnosis.summary) {
+    hideDiagnosis();
+    return;
+  }
+  const key = diagnosisKey(entry);
+  if (diagnosisDismissedKey && diagnosisDismissedKey === key) {
+    hideDiagnosis();
+    return;
+  }
+  currentDiagnosisEntry = entry;
+  diagnosisEl.hidden = false;
+  diagnosisEl.className = `logs-diagnosis reason-${diagnosis.reasonKind || 'unknown'}`;
+  if (diagnosisTitleEl) {
+    diagnosisTitleEl.textContent = entry.title || 'Диагноз сбоя';
+  }
+  if (diagnosisReasonEl) {
+    diagnosisReasonEl.textContent = DIAGNOSIS_REASON_LABELS[diagnosis.reasonKind] || 'Диагноз сбоя';
+    diagnosisReasonEl.hidden = false;
+  }
+  if (diagnosisSummaryEl) {
+    diagnosisSummaryEl.textContent = diagnosis.summary || '';
+  }
+  if (diagnosisCulpritEl) {
+    const culprit = diagnosis.culprit ? String(diagnosis.culprit).trim() : '';
+    diagnosisCulpritEl.textContent = culprit ? `Виновник или источник: ${culprit}` : '';
+    diagnosisCulpritEl.hidden = !culprit;
+  }
+  if (diagnosisAdviceEl) {
+    diagnosisAdviceEl.textContent = diagnosis.advice ? `Что делать: ${diagnosis.advice}` : '';
+    diagnosisAdviceEl.hidden = !diagnosis.advice;
+  }
+  setDiagnosisStatus('');
+  if (diagnosisDetailsEl) {
+    const lines = [];
+    if (entry.exception) lines.push(`Исключение: ${entry.exception}`);
+    if (entry.path) lines.push(`Файл: ${entry.path}`);
+    if (Array.isArray(entry.excerpt) && entry.excerpt.length) {
+      lines.push('', ...entry.excerpt.slice(0, 12));
+    }
+    diagnosisDetailsEl.textContent = lines.join('\n');
+    diagnosisDetailsEl.hidden = lines.length === 0;
+  }
+
+  if (diagnosisActionsEl) {
+    diagnosisActionsEl.innerHTML = '';
+    const actions = Array.isArray(diagnosis.actions) ? diagnosis.actions : [];
+    for (const action of actions) {
+      if (!action || !action.kind) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `logs-btn small diagnosis-action ${action.kind}`;
+      btn.textContent = action.label || (action.kind === 'install' ? 'Установить' : action.kind === 'disable' ? 'Отключить' : 'Удалить');
+      btn.disabled = false;
+      btn.addEventListener('click', () => runDiagnosisAction(btn, action, entry));
+      diagnosisActionsEl.appendChild(btn);
+    }
+    diagnosisActionsEl.hidden = actions.length === 0;
+  }
+}
+
+async function loadDiagnosis() {
+  const seq = ++diagnosisRequestSeq;
+  try {
+    const entry = await invoke('latest_crash_diagnosis', { profileId: null });
+    if (seq !== diagnosisRequestSeq) return;
+    if (!entry) {
+      hideDiagnosis();
+      return;
+    }
+    // A launch that ended normally is not a crash: don't show old crash advice.
+    try {
+      const status = await invoke('get_game_status');
+      if (seq !== diagnosisRequestSeq) return;
+      if (!status.running && status.lastExit && status.lastExit.code === 0 && entry.source === 'launcher') {
+        hideDiagnosis();
+        return;
+      }
+    } catch (_) {}
+    renderDiagnosis(entry);
+  } catch (_) {
+    if (seq === diagnosisRequestSeq) hideDiagnosis();
+  }
+}
+
+function diagnosisTargetProfile(entry) {
+  return entry && entry.profileId ? entry.profileId : null;
+}
+
+async function runDiagnosisAction(btn, action, entry) {
+  if (!entry || !action) return;
+  const profileId = diagnosisTargetProfile(entry);
+  if (!profileId) {
+    setDiagnosisStatus('Не удалось определить сборку для этого действия.', true);
+    return;
+  }
+  const name = action.fileName || '';
+  if (action.kind === 'disable' || action.kind === 'delete') {
+    if (!name) {
+      setDiagnosisStatus('Не указан файл мода для действия.', true);
+      return;
+    }
+    const verb = action.kind === 'disable' ? 'Отключить' : 'Удалить';
+    const suffix =
+      action.kind === 'disable'
+        ? 'Мод будет переименован в .disabled, и игра перестанет его загружать.'
+        : 'Файл мода будет удалён с диска без возможности отмены.';
+    const label = action.modTitle || action.modId || name;
+    if (!window.confirm(`${verb} мод «${label}»?\n\n${suffix}`)) return;
+  }
+  const prevLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Выполняется…';
+  setDiagnosisStatus('Выполняем действие…');
+  try {
+    if (action.kind === 'install') {
+      const modId = action.modId || entry.diagnosis.missingModId;
+      if (!modId) throw new Error('Не указан идентификатор отсутствующего мода.');
+      const result = await invoke('install_missing_mod', { profileId, modId });
+      const summary = (result && result.summary) || {};
+      const installed = Number(summary.installed) || 0;
+      const skipped = Number(summary.skipped) || 0;
+      const failed = Number(summary.failed) || 0;
+      let text = `Установлено модов и зависимостей: ${installed}`;
+      if (skipped) text += `, пропущено: ${skipped}`;
+      if (failed) text += `, с ошибкой: ${failed}`;
+      text += '. Проверка совместимости обновлена.';
+      setDiagnosisStatus(text, failed > 0 && installed === 0);
+      if (installed > 0) {
+        btn.textContent = 'Установлено';
+      } else {
+        btn.textContent = prevLabel;
+        btn.disabled = false;
+      }
+    } else if (action.kind === 'disable') {
+      await invoke('set_content_enabled', {
+        profileId,
+        kind: 'mod',
+        name,
+        enabled: false,
+      });
+      setDiagnosisStatus(`Мод «${action.modTitle || name}» отключён. Он больше не будет загружаться.`);
+      btn.textContent = 'Отключён';
+    } else if (action.kind === 'delete') {
+      await invoke('delete_installed_content', {
+        profileId,
+        kind: 'mod',
+        name,
+      });
+      setDiagnosisStatus(`Мод «${action.modTitle || name}» удалён из сборки.`);
+      btn.textContent = 'Удалён';
+    } else {
+      throw new Error('Неизвестное действие диагностики.');
+    }
+    // Ask the main window to refresh builds, compat, crashes and logs state.
+    emit('content:installed', { profileId }).catch(() => {});
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = prevLabel;
+    const message = err && typeof err === 'object' && err.message ? err.message : String(err || 'Неизвестная ошибка');
+    setDiagnosisStatus(`Не удалось выполнить действие: ${message}`, true);
+  }
+}
+
+if (diagnosisCloseEl) {
+  diagnosisCloseEl.addEventListener('click', () => {
+    diagnosisDismissedKey = diagnosisKey(currentDiagnosisEntry);
+    hideDiagnosis();
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Toolbar
 // ---------------------------------------------------------------------------
 filterEl.addEventListener('input', () => {
@@ -244,6 +469,8 @@ listen('game:log', (event) => {
 });
 
 listen('game:launch-start', () => {
+  diagnosisRequestSeq += 1;
+  hideDiagnosis();
   clearLines();
   setStatus('running', 'Подготовка запуска…');
 });
@@ -260,12 +487,19 @@ listen('game:progress', (event) => {
 
 listen('game:launch-failed', () => {
   setStatus('error', 'Ошибка запуска');
+  setTimeout(() => loadDiagnosis(), 300);
 });
 
 listen('game:exit', (event) => {
   const exit = describeExit(event.payload);
   if (exit) setStatus(exit.kind, exit.text);
   else refreshStatus();
+  if (exit && exit.kind === 'error') {
+    // Crash reports are written right before exit; give the game a moment to flush.
+    setTimeout(() => loadDiagnosis(), 700);
+  } else if (!exit) {
+    setTimeout(() => loadDiagnosis(), 700);
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -294,5 +528,6 @@ window.addEventListener('storage', (e) => {
   if (settings) applySettingsTheme(Theme ? Theme.normalize(settings) : settings);
   await loadHistory();
   await refreshStatus(true);
+  loadDiagnosis();
   filterEl.focus({ preventScroll: true });
 })();

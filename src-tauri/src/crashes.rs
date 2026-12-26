@@ -14,9 +14,37 @@ const MAX_LOG_TAIL_CHARS: usize = 80_000;
 
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct CrashAction {
+    /// `install`, `disable` or `delete`.
+    pub kind: String,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashDiagnosis {
+    /// `missing_dependency`, `mod_culprit`, `memory`, `drivers`,
+    /// `corrupt_files`, `mixin`, `java`, `launch_failed` or `unknown`.
+    pub reason_kind: String,
+    pub summary: String,
+    pub culprit: Option<String>,
+    pub missing_mod_id: Option<String>,
+    pub advice: String,
+    pub actions: Vec<CrashAction>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct CrashEntry {
     /// `crash-report:<file>`, `jvm:<file>` or `launcher:<session id>`.
     pub id: String,
+    pub profile_id: String,
     /// "crash-report", "jvm" or "launcher".
     pub source: String,
     pub name: String,
@@ -26,6 +54,7 @@ pub struct CrashEntry {
     pub description: Option<String>,
     pub exception: Option<String>,
     pub advice: String,
+    pub diagnosis: CrashDiagnosis,
     pub excerpt: Vec<String>,
     pub path: Option<String>,
     pub log_tail: Vec<String>,
@@ -133,6 +162,558 @@ fn advice_for(text: &str) -> String {
         return "JVM аварийно завершилась из-за ошибки доступа к памяти. Обычно помогают обновление драйверов видеокарты, проверка файлов игры и отключение модов с нативными библиотеками.".to_string();
     }
     "Проверьте драйверы видеокарты и Java, целостность файлов игры, а также совместимость и обновления модов. Полный текст отчёта и лог запуска помогут найти виновника.".to_string()
+}
+
+fn is_stopword(word: &str) -> bool {
+    matches!(
+        word,
+        "" | "a" | "an" | "and" | "any" | "be" | "for" | "it" | "mod" | "mods" | "of"
+            | "on" | "or" | "that" | "the" | "this" | "to" | "version" | "with" | "minecraft"
+            | "java" | "forge" | "neoforge" | "quilt" | "loader" | "dependency" | "required"
+            | "missing" | "install"
+    )
+}
+
+fn canonical_mod_id(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let mapped = match lower.as_str() {
+        "fabric" | "fabric_api" | "fabricapi" | "fabric-api" | "quilted_fabric_api"
+        | "quilted-fabric-api" => "fabric-api",
+        "cloth_config" | "clothconfig" | "cloth-config2" | "cloth-config" => "cloth-config",
+        "architectury" | "architectury_api" | "architectury-api" => "architectury-api",
+        "mod_menu" | "mod-menu" | "modmenu" => "modmenu",
+        "fabric_language_kotlin" | "fabric-language-kotlin" => "fabric-language-kotlin",
+        "yet_another_config_lib_v3" | "yacl" => "yacl",
+        "owo_lib" | "owo-lib" | "owo" => "owo-lib",
+        "cardinal_components" | "cardinal-components" => "cardinal-components-api",
+        "geckolib3" | "geckolib4" => "geckolib",
+        _ => lower.as_str(),
+    };
+    mapped.replace('_', "-")
+}
+
+fn mod_title_for_id(id: &str) -> String {
+    match id {
+        "fabric-api" => "Fabric API".to_string(),
+        "cloth-config" => "Cloth Config API".to_string(),
+        "architectury-api" => "Architectury API".to_string(),
+        "modmenu" => "Mod Menu".to_string(),
+        "fabric-language-kotlin" => "Fabric Language Kotlin".to_string(),
+        "geckolib" => "GeckoLib".to_string(),
+        "patchouli" => "Patchouli".to_string(),
+        "curios" => "Curios API".to_string(),
+        "cardinal-components-api" => "Cardinal Components API".to_string(),
+        "owo-lib" => "oωo (owo-lib)".to_string(),
+        "yacl" => "YACL (Yet Another Config Lib)".to_string(),
+        "kotlinforforge" => "Kotlin for Forge".to_string(),
+        "balm" => "Balm".to_string(),
+        "trinkets" => "Trinkets".to_string(),
+        "libgui" => "LibGui".to_string(),
+        "jei" => "Just Enough Items".to_string(),
+        "emi" => "EMI".to_string(),
+        "jade" => "Jade".to_string(),
+        _ => id
+            .split(['-', '_'])
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                let mut chars = p.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn clean_id_token(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let token = lower
+        .split(|c: char| {
+            c.is_whitespace()
+                || matches!(c, ',' | ';' | ')' | ']' | '[' | '(' | '{' | '}' | '"' | '\'' | '`' | '>' | '<')
+        })
+        .find(|s| !s.is_empty())?;
+    let stem = token.split([':', '@', '=']).next().unwrap_or("");
+    let cleaned = stem.trim_matches(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
+    if cleaned.len() < 2
+        || cleaned.len() > 64
+        || !cleaned.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    if is_stopword(cleaned) {
+        return None;
+    }
+    let id = canonical_mod_id(cleaned);
+    if is_stopword(&id)
+        || matches!(
+            id.as_str(),
+            "minecraft" | "java" | "forge" | "neoforge" | "fabric-loader" | "quilt-loader"
+        )
+    {
+        return None;
+    }
+    Some(id)
+}
+
+fn candidate_from_rest(rest: &str) -> Option<String> {
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':' || c == '-' || c == '>');
+    if rest.is_empty() {
+        return None;
+    }
+    // Prefer an explicit mod id in parentheses: `Mod 'Fabric API' (fabric-api)`.
+    if let Some(open) = rest.find('(') {
+        if let Some(close_rel) = rest[open + 1..].find(')') {
+            let inner = &rest[open + 1..open + 1 + close_rel];
+            if let Some(id) = clean_id_token(inner) {
+                return Some(id);
+            }
+        }
+    }
+    clean_id_token(rest)
+}
+
+fn extract_missing_mod_id(text: &str) -> Option<String> {
+    let markers = [
+        "requires any version of",
+        "requires version",
+        "requires mod",
+        "requires the mod",
+        "requires following mod",
+        "requires the following mod",
+        "missing or unsupported dependency",
+        "missing required dependency",
+        "missing dependency",
+        "missing mod",
+        "unknown dependency",
+        "unknown mod",
+        "requires dependency",
+        "install mod",
+        "mod id:",
+    ];
+    for line in text.lines() {
+        let low = line.to_ascii_lowercase();
+        if !(low.contains("requires")
+            || low.contains("missing")
+            || low.contains("depend")
+            || low.contains("unknown mod")
+            || low.contains("install mod"))
+        {
+            continue;
+        }
+        for marker in markers {
+            let Some(pos) = low.find(marker) else {
+                continue;
+            };
+            let mut rest = &line[pos + marker.len()..];
+            if marker == "requires version" {
+                let low_rest = rest.to_ascii_lowercase();
+                if let Some(of_pos) = low_rest.find(" of mod") {
+                    rest = &rest[of_pos + " of mod".len()..];
+                } else if let Some(of_pos) = low_rest.find(" of ") {
+                    rest = &rest[of_pos + " of ".len()..];
+                } else {
+                    continue;
+                }
+            }
+            if let Some(id) = candidate_from_rest(rest) {
+                return Some(id);
+            }
+        }
+    }
+    let low = text.to_ascii_lowercase();
+    if low.contains("noclassdeffounderror") || low.contains("classnotfoundexception") {
+        if low.contains("net/fabricmc/api/") || low.contains("net.fabricmc.api.") {
+            return Some("fabric-api".to_string());
+        }
+    }
+    None
+}
+
+fn extract_driver_library(text: &str) -> Option<String> {
+    let is_gfx_lib = |name: &str| {
+        let n = name.to_ascii_lowercase();
+        [
+            "nvogl", "nvwgf", "nvapi", "atio", "atiogl", "amdvlk", "amdxc", "amdxx",
+            "ig", "opengl32", "vulkan", "d3d", "dxgi", "libgl", "libegl", "mesa",
+            "radeon", "intel", "libvulkan", "gfx",
+        ]
+        .iter()
+        .any(|p| n.starts_with(p) || n.starts_with(&format!("lib{p}")))
+    };
+    let find_lib = |line: &str| -> Option<String> {
+        for raw in line.split(|c: char| c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | '+' | ',')) {
+            let token = raw.trim();
+            let lower = token.to_ascii_lowercase();
+            let is_lib = lower.ends_with(".dll")
+                || lower.ends_with(".so")
+                || lower.contains(".so.")
+                || lower.ends_with(".dylib");
+            if is_lib && is_gfx_lib(&lower) {
+                let clean = lower.split('+').next().unwrap_or(&lower).trim().to_string();
+                if !clean.is_empty() {
+                    return Some(clean);
+                }
+            }
+        }
+        None
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim().trim_start_matches('#').trim();
+        if trimmed.eq_ignore_ascii_case("Problematic frame:") {
+            for next in lines.iter().skip(idx + 1).take(4) {
+                if let Some(lib) = find_lib(next) {
+                    return Some(lib);
+                }
+            }
+        }
+    }
+    for line in &lines {
+        if let Some(lib) = find_lib(line) {
+            return Some(lib);
+        }
+    }
+    None
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    if needle.len() < 4 || needle.len() > haystack.len() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let nb = needle.as_bytes();
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(needle) {
+        let idx = start + pos;
+        let before_ok = idx == 0 || !is_word(bytes[idx - 1]);
+        let after_idx = idx + nb.len();
+        let after_ok = after_idx >= bytes.len() || !is_word(bytes[after_idx]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+        if start >= haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
+fn mod_file_keys(file: &str) -> Vec<String> {
+    let lower = file.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".jar").unwrap_or(&lower).to_string();
+    let mut keys = vec![stem.clone()];
+    let base = stem.split('-').next().unwrap_or("").to_string();
+    if base.len() >= 4
+        && !matches!(
+            base.as_str(),
+            "fabric" | "forge" | "neoforge" | "quilt" | "minecraft" | "mod" | "lib" | "core"
+        )
+    {
+        keys.push(base);
+    }
+    keys
+}
+
+fn mod_matches_line(file: &str, line_lower: &str) -> bool {
+    if line_lower.contains(&file.to_ascii_lowercase()) {
+        return true;
+    }
+    for key in mod_file_keys(file).into_iter().skip(1) {
+        if contains_word(line_lower, &key) {
+            return true;
+        }
+    }
+    false
+}
+
+fn detect_culprit_file(text: &str, mod_files: &[String]) -> Option<String> {
+    if mod_files.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    // 1. Explicit Forge/NeoForge "Suspected Mod" / "Mod File" sections.
+    for line in &lines {
+        let low = line.to_ascii_lowercase();
+        let marker = low.contains("suspected mod")
+            || low.contains("failing mod")
+            || low.contains("culprit mod")
+            || low.contains("mod file:")
+            || low.contains("failing mod:");
+        if !marker {
+            continue;
+        }
+        for file in mod_files {
+            if mod_matches_line(file, &low) {
+                return Some(file.clone());
+            }
+            // `Suspected Mod: Name (modid)` — compare the parenthesized id to file keys.
+            if let Some(open) = low.find('(') {
+                if let Some(close_rel) = low[open + 1..].find(')') {
+                    let id = low[open + 1..open + 1 + close_rel].trim();
+                    if !id.is_empty() {
+                        for key in mod_file_keys(file) {
+                            if key == id || key.starts_with(&format!("{id}-")) {
+                                return Some(file.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // 2. Exact jar filename mentioned anywhere in the crash/log text.
+    let text_low = text.to_ascii_lowercase();
+    for file in mod_files {
+        if text_low.contains(&file.to_ascii_lowercase()) {
+            return Some(file.clone());
+        }
+    }
+    // 3. Mod id/name mentioned on a relevant error/mixin line.
+    let mut sorted: Vec<&String> = mod_files.iter().collect();
+    sorted.sort();
+    for line in &lines {
+        let low = line.to_ascii_lowercase();
+        let relevant = low.contains("mixin")
+            || low.contains("caused by")
+            || low.contains("exception")
+            || low.contains("error")
+            || low.contains("failed")
+            || low.contains("crash")
+            || low.contains("mod id");
+        if !relevant {
+            continue;
+        }
+        for file in &sorted {
+            if mod_matches_line(file, &low) {
+                return Some((*file).clone());
+            }
+        }
+    }
+    None
+}
+
+fn list_mod_files(instance_dir: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    if let Ok(read) = fs::read_dir(instance_dir.join("mods")) {
+        for entry in read.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".jar") && !lower.ends_with(".jar.disabled") {
+                files.push(name);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn culprit_actions(file: &str) -> Vec<CrashAction> {
+    let title = file
+        .strip_suffix(".jar")
+        .unwrap_or(file)
+        .to_string();
+    vec![
+        CrashAction {
+            kind: "disable".to_string(),
+            label: "Отключить".to_string(),
+            mod_id: None,
+            mod_title: Some(title.clone()),
+            file_name: Some(file.to_string()),
+        },
+        CrashAction {
+            kind: "delete".to_string(),
+            label: "Удалить".to_string(),
+            mod_id: None,
+            mod_title: Some(title),
+            file_name: Some(file.to_string()),
+        },
+    ]
+}
+
+/// Builds a plain-Russian diagnosis with actionable buttons from crash text.
+pub fn diagnose_crash(text: &str, mod_files: &[String], fallback_advice: &str) -> CrashDiagnosis {
+    let lower = text.to_ascii_lowercase();
+    let advice_or = |text: &str| {
+        if fallback_advice.trim().is_empty() {
+            text.to_string()
+        } else {
+            fallback_advice.to_string()
+        }
+    };
+
+    // 1. Missing dependency reported by Fabric/Quilt/Forge/NeoForge.
+    if let Some(missing_id) = extract_missing_mod_id(text) {
+        let title = mod_title_for_id(&missing_id);
+        return CrashDiagnosis {
+            reason_kind: "missing_dependency".to_string(),
+            summary: format!("Не установлена обязательная зависимость «{title}» ({missing_id})."),
+            culprit: Some(format!("{title} ({missing_id})")),
+            missing_mod_id: Some(missing_id.clone()),
+            advice: format!(
+                "Нажмите «Установить {title}» — лаунчер скачает мод с Modrinth вместе с его зависимостями, а затем повторите запуск."
+            ),
+            actions: vec![CrashAction {
+                kind: "install".to_string(),
+                label: format!("Установить {title}"),
+                mod_id: Some(missing_id),
+                mod_title: Some(title),
+                file_name: None,
+            }],
+        };
+    }
+
+    // 2. Culprit mod found in the report/log.
+    let culprit_file = detect_culprit_file(text, mod_files);
+    if let Some(file) = culprit_file {
+        let mixin = lower.contains("mixininjectionerror")
+            || lower.contains("mixin apply failed")
+            || (lower.contains("mixin") && lower.contains("failed"));
+        let display_title = file.strip_suffix(".jar").unwrap_or(&file).to_string();
+        let advice = if mixin {
+            format!(
+                "Похоже на ошибку Mixin в моде «{display_title}». Отключите или удалите этот мод, проверьте его обновление и совместимость с версией Minecraft."
+            )
+        } else {
+            format!(
+                "Отключите или удалите мод «{display_title}» и повторите запуск. Если игра запустится, обновите этот мод или найдите ему совместимую замену."
+            )
+        };
+        return CrashDiagnosis {
+            reason_kind: "mod_culprit".to_string(),
+            summary: format!("Вероятный виновник сбоя — мод «{display_title}» ({file})."),
+            culprit: Some(format!("Мод «{display_title}» ({file})")),
+            missing_mod_id: None,
+            advice,
+            actions: culprit_actions(&file),
+        };
+    }
+
+    // 3. Out of memory.
+    if lower.contains("outofmemoryerror")
+        || lower.contains("java heap space")
+        || lower.contains("insufficient memory")
+        || lower.contains("native memory allocation")
+    {
+        return CrashDiagnosis {
+            reason_kind: "memory".to_string(),
+            summary: "Игре не хватает оперативной памяти (OutOfMemoryError / Java heap space).".to_string(),
+            culprit: None,
+            missing_mod_id: None,
+            advice: advice_or("Игре не хватает памяти. Увеличьте максимальный объём ОЗУ в настройках сборки (не больше ~60% от памяти компьютера), уменьшите дальность прорисовки и закройте лишние программы."),
+            actions: Vec::new(),
+        };
+    }
+
+    // 4. Corrupt files / archives.
+    if lower.contains("zipexception")
+        || lower.contains("corrupt")
+        || lower.contains("invalid distance")
+        || lower.contains("invalid stored block")
+    {
+        return CrashDiagnosis {
+            reason_kind: "corrupt_files".to_string(),
+            summary: "Файл мода или игры повреждён (ошибка чтения ZIP/архива).".to_string(),
+            culprit: None,
+            missing_mod_id: None,
+            advice: advice_or("Проверьте целостность файлов игры и переустановите недавно скачанный или изменённый мод — архив повреждён или скачан не полностью."),
+            actions: Vec::new(),
+        };
+    }
+
+    // 5. Graphics driver / OpenGL / Vulkan / LWJGL.
+    let driver_lib = extract_driver_library(text);
+    let gfx_keywords = lower.contains("glfw")
+        || lower.contains("lwjgl")
+        || lower.contains("opengl")
+        || lower.contains("wgl")
+        || lower.contains("vulkan")
+        || lower.contains("pixel format");
+    if driver_lib.is_some() || gfx_keywords {
+        let lib = driver_lib.unwrap_or_else(|| "графический драйвер (OpenGL/Vulkan)".to_string());
+        return CrashDiagnosis {
+            reason_kind: "drivers".to_string(),
+            summary: format!("Сбой графики или драйвера видеокарты ({lib})."),
+            culprit: Some(format!("Драйвер/библиотека: {lib}")),
+            missing_mod_id: None,
+            advice: advice_or("Обновите драйверы видеокарты с сайта производителя, проверьте, что запуск идёт с подходящей Java, и попробуйте временно убрать шейдеры и моды на рендер."),
+            actions: Vec::new(),
+        };
+    }
+
+    // 6. Mixin failure without an identified mod.
+    if lower.contains("mixininjectionerror")
+        || lower.contains("mixin apply failed")
+        || (lower.contains("mixin") && lower.contains("failed"))
+    {
+        return CrashDiagnosis {
+            reason_kind: "mixin".to_string(),
+            summary: "Ошибка Mixin: мод несовместим с версией игры, загрузчиком или другим модом.".to_string(),
+            culprit: None,
+            missing_mod_id: None,
+            advice: advice_or("Отключите недавно установленные моды и моды с пометкой Mixin, проверьте их обновления и соответствие версии Minecraft."),
+            actions: Vec::new(),
+        };
+    }
+
+    // 7. Java/launch problems.
+    if lower.contains("unsupported class version")
+        || lower.contains("could not create the java virtual machine")
+        || lower.contains("java не найдена")
+        || lower.contains("java not found")
+        || lower.contains("requires java")
+        || lower.contains("java version")
+    {
+        let java_advice = advice_or("Проверьте версию Java в настройках сборки: она должна подходить для этой версии Minecraft и загрузчика. При необходимости установите или переустановите Java.");
+        return CrashDiagnosis {
+            reason_kind: "java".to_string(),
+            summary: "Проблема с Java: установленная версия не подходит или Java не найдена.".to_string(),
+            culprit: Some("Java".to_string()),
+            missing_mod_id: None,
+            advice: java_advice,
+            actions: Vec::new(),
+        };
+    }
+
+    let generic = if fallback_advice.trim().is_empty() {
+        "Проверьте драйверы видеокарты и Java, целостность файлов игры, а также совместимость и обновления модов. Полный текст отчёта поможет найти виновника.".to_string()
+    } else {
+        fallback_advice.to_string()
+    };
+    CrashDiagnosis {
+        reason_kind: "unknown".to_string(),
+        summary: "Точная причина сбоя не распознана по тексту отчёта.".to_string(),
+        culprit: None,
+        missing_mod_id: None,
+        advice: generic,
+        actions: Vec::new(),
+    }
+}
+
+fn finalize_generic_summary(diagnosis: &mut CrashDiagnosis, analysis: &CrashAnalysis) {
+    if diagnosis.reason_kind != "unknown" {
+        return;
+    }
+    if let Some(exception) = analysis
+        .exception
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        diagnosis.summary = format!(
+            "Игра аварийно завершилась из-за ошибки: {}.",
+            clip(exception, 180)
+        );
+    } else if let Some(description) = analysis
+        .description
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        diagnosis.summary = format!("Игра аварийно завершилась: {}.", clip(description, 180));
+    }
 }
 
 fn excerpt_from(lines: &[&str], limit: usize) -> Vec<String> {
@@ -272,6 +853,7 @@ pub fn list_crashes(
     profile_id: &str,
 ) -> Vec<CrashEntry> {
     let mut entries: Vec<CrashEntry> = Vec::new();
+    let mod_files = list_mod_files(instance_dir);
 
     let reports_dir = instance_dir.join("crash-reports");
     if let Ok(read) = fs::read_dir(&reports_dir) {
@@ -291,9 +873,14 @@ pub fn list_crashes(
             }
             let size = meta.len();
             let modified = modified_ms(&meta);
-            let analysis = read_text_limited(&path, MAX_TEXT_BYTES)
-                .map(|text| parse_crash_report(&text))
-                .unwrap_or_default();
+            let text = read_text_limited(&path, MAX_TEXT_BYTES).unwrap_or_default();
+            let analysis = if text.trim().is_empty() {
+                CrashAnalysis::default()
+            } else {
+                parse_crash_report(&text)
+            };
+            let mut diagnosis = diagnose_crash(&text, &mod_files, &analysis.advice);
+            finalize_generic_summary(&mut diagnosis, &analysis);
             let title = analysis
                 .description
                 .clone()
@@ -301,6 +888,7 @@ pub fn list_crashes(
                 .unwrap_or_else(|| name.clone());
             entries.push(CrashEntry {
                 id: format!("crash-report:{name}"),
+                profile_id: profile_id.to_string(),
                 source: "crash-report".to_string(),
                 name,
                 title,
@@ -308,7 +896,8 @@ pub fn list_crashes(
                 size_bytes: size,
                 description: analysis.description,
                 exception: analysis.exception,
-                advice: analysis.advice,
+                advice: diagnosis.advice.clone(),
+                diagnosis,
                 excerpt: analysis.excerpt,
                 path: Some(path.to_string_lossy().to_string()),
                 log_tail: Vec::new(),
@@ -334,9 +923,14 @@ pub fn list_crashes(
             }
             let size = meta.len();
             let modified = modified_ms(&meta);
-            let analysis = read_text_limited(&path, MAX_TEXT_BYTES)
-                .map(|text| parse_jvm_error(&text))
-                .unwrap_or_default();
+            let text = read_text_limited(&path, MAX_TEXT_BYTES).unwrap_or_default();
+            let analysis = if text.trim().is_empty() {
+                CrashAnalysis::default()
+            } else {
+                parse_jvm_error(&text)
+            };
+            let mut diagnosis = diagnose_crash(&text, &mod_files, &analysis.advice);
+            finalize_generic_summary(&mut diagnosis, &analysis);
             let title = analysis
                 .description
                 .clone()
@@ -344,6 +938,7 @@ pub fn list_crashes(
                 .unwrap_or_else(|| "Сбой JVM (hs_err)".to_string());
             entries.push(CrashEntry {
                 id: format!("jvm:{name}"),
+                profile_id: profile_id.to_string(),
                 source: "jvm".to_string(),
                 name,
                 title,
@@ -351,7 +946,8 @@ pub fn list_crashes(
                 size_bytes: size,
                 description: analysis.description,
                 exception: analysis.exception,
-                advice: analysis.advice,
+                advice: diagnosis.advice.clone(),
+                diagnosis,
                 excerpt: analysis.excerpt,
                 path: Some(path.to_string_lossy().to_string()),
                 log_tail: Vec::new(),
@@ -385,6 +981,43 @@ pub fn list_crashes(
             } else {
                 parse_crash_report(&tail_text)
             };
+            let mut diagnosis_text = tail_text.clone();
+            if let Some(err) = &session.error {
+                diagnosis_text.push('\n');
+                diagnosis_text.push_str(err);
+            }
+            let mut diagnosis = diagnose_crash(&diagnosis_text, &mod_files, &analysis.advice);
+            if session.launch_failed {
+                if diagnosis.actions.is_empty() {
+                    diagnosis.reason_kind = if session
+                        .error
+                        .as_deref()
+                        .map(|e| e.to_ascii_lowercase().contains("java"))
+                        .unwrap_or(false)
+                    {
+                        "java".to_string()
+                    } else {
+                        "launch_failed".to_string()
+                    };
+                    diagnosis.summary = format!(
+                        "Запуск игры не состоялся: {}",
+                        session
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| "неизвестная ошибка запуска".to_string())
+                    );
+                }
+                diagnosis.advice = analysis.advice.clone();
+                if let Some(err) = &session.error {
+                    diagnosis.culprit = if diagnosis.culprit.is_none() {
+                        Some(err.clone())
+                    } else {
+                        diagnosis.culprit.clone()
+                    };
+                }
+            } else {
+                finalize_generic_summary(&mut diagnosis, &analysis);
+            }
             let title = if session.launch_failed {
                 session
                     .error
@@ -400,6 +1033,7 @@ pub fn list_crashes(
             let size_bytes: u64 = session.log_tail.iter().map(|l| l.len() as u64 + 1).sum();
             entries.push(CrashEntry {
                 id: format!("launcher:{}", session.id),
+                profile_id: profile_id.to_string(),
                 source: "launcher".to_string(),
                 name: format!("launch-{}.log", session.id),
                 title,
@@ -407,7 +1041,8 @@ pub fn list_crashes(
                 size_bytes,
                 description: analysis.description,
                 exception: analysis.exception,
-                advice: analysis.advice,
+                advice: diagnosis.advice.clone(),
+                diagnosis,
                 excerpt: analysis.excerpt,
                 path: None,
                 log_tail: session.log_tail.clone(),
@@ -729,5 +1364,46 @@ mod tests {
         assert_eq!(after.len(), 2);
         assert!(after.iter().all(|c| c.source == "launcher"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn diagnose_missing_dependency_offers_install_action() {
+        let text = "net.fabricmc.loader.impl.FormattedException: Mod resolution encountered an incompatible mod set!\nA potential solution has been determined:\n\t- Install cloth-config, any version, so that it can satisfy the dependency of a mod.\n\t- Mod 'Fabric API' (fabric-api) requires any version of cloth-config.";
+        let diagnosis = diagnose_crash(text, &[], "");
+        assert_eq!(diagnosis.reason_kind, "missing_dependency");
+        assert_eq!(diagnosis.missing_mod_id.as_deref(), Some("cloth-config"));
+        let install = diagnosis.actions.iter().find(|a| a.kind == "install").unwrap();
+        assert_eq!(install.mod_id.as_deref(), Some("cloth-config"));
+        assert!(install.label.contains("Cloth Config"), "label: {}", install.label);
+        assert!(diagnosis.summary.contains("Cloth Config"));
+        assert!(!diagnosis.advice.is_empty());
+    }
+
+    #[test]
+    fn diagnose_culprit_mod_offers_disable_and_delete() {
+        let files = vec!["sodium-extra-0.5.4.jar".to_string(), "example-mod-1.0.jar".to_string()];
+        let text = "java.lang.RuntimeException: Mixin apply failed\n\tat example-mod.mixins.ExampleMixin.apply(ExampleMixin.java:42)\nSuspected Mod: example-mod-1.0.jar";
+        let diagnosis = diagnose_crash(text, &files, "");
+        assert_eq!(diagnosis.reason_kind, "mod_culprit");
+        assert!(diagnosis.actions.iter().any(|a| a.kind == "disable" && a.file_name.as_deref() == Some("example-mod-1.0.jar")));
+        assert!(diagnosis.actions.iter().any(|a| a.kind == "delete" && a.file_name.as_deref() == Some("example-mod-1.0.jar")));
+        assert!(diagnosis.summary.contains("example-mod"));
+        assert!(diagnosis.advice.to_lowercase().contains("mixin"));
+    }
+
+    #[test]
+    fn diagnose_memory_and_driver_failures_gives_advice() {
+        let mem = diagnose_crash("java.lang.OutOfMemoryError: Java heap space", &[], "");
+        assert_eq!(mem.reason_kind, "memory");
+        assert!(mem.advice.contains("памяти"));
+        assert!(mem.actions.is_empty());
+
+        let drv = diagnose_crash("# Problematic frame:\n# C  [atio6axx.dll+0x1234]\n", &[], "");
+        assert_eq!(drv.reason_kind, "drivers");
+        assert!(drv.culprit.unwrap().contains("atio6axx.dll"));
+        assert!(drv.advice.contains("драйвер"));
+
+        let corrupt = diagnose_crash("java.util.zip.ZipException: zip END header not found", &[], "");
+        assert_eq!(corrupt.reason_kind, "corrupt_files");
     }
 }

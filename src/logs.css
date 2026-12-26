@@ -498,6 +498,183 @@ html[data-animations="off"] *::after {
   scroll-behavior: auto !important;
 }
 
+/* --------------------------------------------------------------------------
+   Диагностика сбоя (Stage 10)
+   -------------------------------------------------------------------------- */
+.logs-diagnosis {
+  margin: 12px 14px 0;
+  padding: 14px 18px;
+  border-radius: calc(var(--md-radius, 20px) * 0.9);
+  border: 1px solid color-mix(in srgb, var(--md-error) 38%, var(--md-outline-variant));
+  background: color-mix(in srgb, var(--md-error-container) 42%, var(--md-surface-low));
+  color: var(--md-on-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 0 0 auto;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+.logs-diagnosis.reason-memory,
+.logs-diagnosis.reason-drivers,
+.logs-diagnosis.reason-corrupt_files {
+  border-color: color-mix(in srgb, var(--md-warning) 50%, var(--md-outline-variant));
+  background: color-mix(in srgb, var(--md-warning-container) 34%, var(--md-surface-low));
+}
+
+.logs-diagnosis-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.logs-diagnosis-icon {
+  font-size: 1.1em;
+  line-height: 1;
+}
+
+.logs-diagnosis-title {
+  font-size: 0.98em;
+  overflow-wrap: anywhere;
+}
+
+.logs-diagnosis-reason {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--md-error) 16%, transparent);
+  color: var(--md-error);
+  font-size: 0.76em;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.logs-diagnosis-reason[hidden] {
+  display: none;
+}
+
+.logs-diagnosis.reason-memory .logs-diagnosis-reason,
+.logs-diagnosis.reason-drivers .logs-diagnosis-reason,
+.logs-diagnosis.reason-corrupt_files .logs-diagnosis-reason {
+  background: color-mix(in srgb, var(--md-warning) 18%, transparent);
+  color: var(--md-warning);
+}
+
+.logs-diagnosis-head .logs-btn {
+  margin-left: auto;
+  min-height: 30px;
+  padding: 4px 12px;
+  font-size: 0.78em;
+}
+
+.logs-diagnosis-summary,
+.logs-diagnosis-culprit,
+.logs-diagnosis-advice,
+.logs-diagnosis-status {
+  margin: 0;
+  font-size: 0.88em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.logs-diagnosis-summary {
+  font-weight: 600;
+  color: var(--md-on-surface);
+}
+
+.logs-diagnosis-culprit {
+  color: var(--md-on-surface-variant);
+}
+
+.logs-diagnosis-advice {
+  color: var(--md-on-surface-variant);
+}
+
+.logs-diagnosis-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.logs-diagnosis-actions[hidden] {
+  display: none;
+}
+
+.logs-diagnosis-actions .logs-btn {
+  min-height: 34px;
+  padding: 6px 14px;
+  font-size: 0.82em;
+}
+
+.logs-diagnosis-actions .logs-btn.install {
+  border-color: transparent;
+  background: var(--md-primary);
+  color: var(--md-on-primary);
+}
+
+.logs-diagnosis-actions .logs-btn.install:hover {
+  background: color-mix(in srgb, var(--md-primary) 88%, var(--md-on-primary));
+  border-color: transparent;
+}
+
+.logs-diagnosis-actions .logs-btn.delete {
+  border-color: color-mix(in srgb, var(--md-error) 45%, var(--md-outline-variant));
+  color: var(--md-error);
+}
+
+.logs-diagnosis-actions .logs-btn.delete:hover {
+  background: color-mix(in srgb, var(--md-error) 12%, transparent);
+  border-color: var(--md-error);
+}
+
+.logs-diagnosis-actions .logs-btn:disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+.logs-diagnosis-status {
+  font-weight: 600;
+  color: var(--md-primary);
+}
+
+.logs-diagnosis-status.error {
+  color: var(--md-error);
+}
+
+.logs-diagnosis-details {
+  margin: 2px 0 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--md-surface-lowest);
+  border: 1px solid var(--md-outline-variant);
+  color: var(--md-on-surface-variant);
+  font-family: var(--logs-mono);
+  font-size: 0.78em;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+}
+
+html[data-contrast="high"] .logs-diagnosis,
+html[data-contrast="high"] .logs-diagnosis-actions .logs-btn {
+  border-color: var(--md-on-surface);
+  border-width: 2px;
+}
+
+@media (max-width: 760px) {
+  .logs-diagnosis {
+    margin: 10px 10px 0;
+    padding: 12px 14px;
+    max-height: 42vh;
+  }
+}
+
 @media (max-width: 760px) {
   .logs-input {
     width: 160px;

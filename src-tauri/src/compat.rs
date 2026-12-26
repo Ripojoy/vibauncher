@@ -24,6 +24,10 @@ pub struct CompatFinding {
     pub title: String,
     pub message: String,
     pub mods: Vec<String>,
+    /// For missing dependency findings: Modrinth-resolvable mod id/slug that
+    /// can be installed from the UI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing_mod: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -48,6 +52,7 @@ impl CompatReport {
             title: title.to_string(),
             message: message.into(),
             mods,
+            missing_mod: None,
         });
     }
 
@@ -675,6 +680,19 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                 title: $title.to_string(),
                 message: $message,
                 mods: $list,
+                missing_mod: None,
+            });
+        };
+    }
+    macro_rules! push_missing {
+        ($severity:expr, $code:expr, $title:expr, $message:expr, $list:expr, $missing:expr $(,)?) => {
+            findings.push(CompatFinding {
+                severity: $severity.to_string(),
+                code: $code.to_string(),
+                title: $title.to_string(),
+                message: $message,
+                mods: $list,
+                missing_mod: Some($missing),
             });
         };
     }
@@ -773,7 +791,7 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
             match dep.kind {
                 DepKind::Required => {
                     if !available.contains(&dep.id) {
-                        push!(
+                        push_missing!(
                             "error",
                             "missing_required_dependency",
                             "Нет обязательной зависимости",
@@ -787,12 +805,13 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                                     .unwrap_or_default()
                             ),
                             vec![m.label()],
+                            dep.id.clone(),
                         );
                     }
                 }
                 DepKind::Recommended => {
                     if !available.contains(&dep.id) {
-                        push!(
+                        push_missing!(
                             "warning",
                             "missing_recommended_dependency",
                             "Нет рекомендуемой зависимости",
@@ -802,6 +821,7 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                                 dep.id
                             ),
                             vec![m.label()],
+                            dep.id.clone(),
                         );
                     }
                 }
@@ -859,6 +879,7 @@ fn analyze_mods(mods: &[ModFile], profile: &Profile) -> Vec<CompatFinding> {
                 title: title.to_string(),
                 message: message.to_string(),
                 mods: hit,
+                missing_mod: None,
             });
         }
     };
@@ -1127,6 +1148,7 @@ pub async fn check_profile_compat(
             title: "Мод только для сервера (Modrinth)".to_string(),
             message: "По данным Modrinth эти моды не поддерживают клиент — в одиночной игре и на клиенте они не заработают.".to_string(),
             mods: bad_client,
+            missing_mod: None,
         });
     }
     let _ = &mut bad_server;

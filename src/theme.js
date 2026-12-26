@@ -53,7 +53,7 @@
     '#006a6a',
     '#3f6832',
     '#8b5000',
-    '#b3261e',
+    '#c62828',
     '#7d5260',
     '#455a64',
   ];
@@ -75,6 +75,8 @@
     const font = String(s.fontFamily || 'system').trim().toLowerCase();
     s.fontFamily = Object.prototype.hasOwnProperty.call(FONT_STACKS, font) ? font : 'system';
     s.accent = isHexColor(s.accent) ? s.accent.trim().toLowerCase() : DEFAULTS.accent;
+    // Migrate the old preset red (which used to drift toward coral in dark mode).
+    if (s.accent === '#b3261e') s.accent = '#c62828';
     s.highContrast = !!s.highContrast;
     s.compactDensity = !!s.compactDensity;
     s.animations = s.animations !== false;
@@ -155,6 +157,14 @@
     return luminance(bgRgb) > 0.42 ? '#14110c' : '#ffffff';
   }
 
+  function contrastRatio(a, b) {
+    const la = luminance(a);
+    const lb = luminance(b);
+    const hi = Math.max(la, lb);
+    const lo = Math.min(la, lb);
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
   // We need actual rgb for contrast decisions: convert an HSL triple to rgb.
   function hslToRgb(h, s, l) {
     h = ((h % 360) + 360) % 360;
@@ -182,17 +192,30 @@
     const dark = mode === 'dark';
     const hc = highContrast;
 
-    // Primary tone tuned for readability in the active mode.
-    let pL = dark ? clamp(l, 68, 84) : clamp(l, 26, 44);
-    if (dark) pL = Math.max(pL, 68);
-    if (!dark) pL = Math.min(pL, 44);
+    // Primary tone tuned for readability in the active mode. Saturated accents
+    // (especially red) must keep their hue: in dark mode we only lift lightness
+    // as far as contrast requires instead of blindly pastelizing them.
     const pS = clamp(s, 42, 92);
+    const surfS = dark ? clamp(s * 0.22, 10, 20) : clamp(s * 0.3, 12, 34);
+    let pL;
+    if (dark) {
+      const surfL = hc ? 8 : 7;
+      const surfRgb = hslToRgb(h, surfS, surfL);
+      pL = clamp(l, 48, 62);
+      const minRatio = hc ? 7 : 4.5;
+      let guard = 0;
+      while (guard < 16 && pL < 72 && contrastRatio(hslToRgb(h, pS, pL), surfRgb) < minRatio) {
+        pL = Math.min(72, pL + 2);
+        guard += 1;
+      }
+    } else {
+      pL = clamp(l, 26, 44);
+    }
     const primaryRgb = hslToRgb(h, pS, pL);
 
     const contHue = (h + 55) % 360;
     const secHue = (h + 12) % 360;
 
-    const surfS = dark ? clamp(s * 0.22, 10, 20) : clamp(s * 0.3, 12, 34);
     const c = {};
     c.primary = hsl(h, pS, pL);
     c.onPrimary = onColor(primaryRgb);

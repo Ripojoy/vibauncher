@@ -2122,48 +2122,6 @@ img {
   overflow-wrap: anywhere;
 }
 
-.mini-readme {
-  display: flex;
-  align-items: flex-start;
-  gap: 16px;
-  background: color-mix(in srgb, var(--md-primary-container) 32%, var(--md-surface-lowest));
-  border-color: color-mix(in srgb, var(--md-primary) 22%, transparent);
-}
-
-.mini-readme-mark {
-  flex: none;
-  width: 46px;
-  height: 46px;
-  display: grid;
-  place-items: center;
-  border-radius: 16px;
-  background: var(--md-primary);
-  color: var(--md-on-primary);
-  font-weight: 800;
-  font-size: 1.2rem;
-}
-
-.mini-readme-text {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.mini-readme-text h2 {
-  font-size: 1rem;
-}
-
-.mini-readme-text p {
-  font-size: 0.88rem;
-  line-height: 1.55;
-  color: var(--md-on-surface-variant);
-}
-
-.mini-readme-text p strong {
-  color: var(--md-on-surface);
-}
-
 /* ========================================================================== */
 /* Toast                                                                      */
 /* ========================================================================== */
@@ -5745,6 +5703,51 @@ html[data-sidebar='compact'] .sidebar-hidden .builds-panel-item {
   margin: 0;
 }
 
+.crash-diagnosis {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--md-error-container) 42%, var(--md-surface-container));
+  border: 1px solid color-mix(in srgb, var(--md-error) 30%, transparent);
+}
+
+.crash-diagnosis.reason-memory,
+.crash-diagnosis.reason-drivers,
+.crash-diagnosis.reason-corrupt_files {
+  background: color-mix(in srgb, var(--md-warning-container) 44%, var(--md-surface-container));
+  border-color: color-mix(in srgb, var(--md-warning) 36%, transparent);
+}
+
+.crash-diagnosis-summary {
+  font-size: 0.9rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--md-on-surface);
+}
+
+.crash-diagnosis-culprit {
+  overflow-wrap: anywhere;
+}
+
+.crash-diagnosis-advice {
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  color: var(--md-on-surface-variant);
+}
+
+.crash-diagnosis-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.crash-diagnosis-actions .btn {
+  margin: 0;
+}
+
 /* --- Backups tab --- */
 
 .backup-scope-select {
@@ -7951,4 +7954,53 @@ html[data-font='nothing57'] .font-preview {
   .wizard-foot .btn {
     flex: 1 1 auto;
   }
+}
+
+/* Neutral, theme-independent mod icon tiles (Stage 10). */
+.project-icon,
+#contentResults .project-icon {
+  background: #ececf1;
+  color: #30303a;
+  box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(96, 96, 112, 0.18);
+}
+
+html[data-theme='dark'] .project-icon,
+html[data-theme='dark'] #contentResults .project-icon {
+  background: #2a2a32;
+  color: #f2f2f7;
+  box-shadow: 0 8px 18px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.project-card:hover .project-icon,
+.project-icon:hover {
+  background: #e6e6ec;
+  color: #30303a;
+}
+
+html[data-theme='dark'] .project-card:hover .project-icon,
+html[data-theme='dark'] .project-icon:hover {
+  background: #32323b;
+  color: #f2f2f7;
+}
+
+/* Wizard auto-build v2: purpose chips and selection reason. */
+.wizard-purpose-badge {
+  opacity: 0.9;
+}
+
+.wizard-mod-reason {
+  margin: 2px 0 0;
+  color: var(--md-on-surface-variant);
+  line-height: 1.45;
+}
+
+.compat-finding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.build-updates-all-btn {
+  white-space: nowrap;
 }
