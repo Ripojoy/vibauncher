@@ -16,6 +16,13 @@ use crate::profiles::{self, Profile};
 pub const MODRINTH_BASE: &str = "https://api.modrinth.com/v2";
 pub const MINECRAFT_GAME_ID: u32 = 432;
 
+const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 50_000;
+const MAX_ZIP_ENTRY_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_TOTAL_UNCOMPRESSED: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO: u64 = 200;
+const MAX_ZIP_JSON_BYTES: u64 = 32 * 1024 * 1024;
+
 // ---------------------------------------------------------------------------
 // DTOs
 // ---------------------------------------------------------------------------
@@ -783,6 +790,16 @@ async fn download_file(
     expected_sha1: Option<&str>,
     expected_size: Option<u64>,
 ) -> Result<(), String> {
+    installer::ensure_safe_public_url(url)?;
+    let max_bytes = match expected_size {
+        Some(size) if size > MAX_DOWNLOAD_BYTES => {
+            return Err(format!(
+                "Файл {url} слишком большой: {size} байт (лимит {MAX_DOWNLOAD_BYTES})."
+            ));
+        }
+        Some(size) => size,
+        None => MAX_DOWNLOAD_BYTES,
+    };
     let parent = dest
         .parent()
         .ok_or_else(|| format!("Некорректный путь назначения: {}", dest.display()))?;
@@ -807,6 +824,13 @@ async fn download_file(
                 "Не удалось скачать {file_name}: сервер вернул HTTP {status}"
             ));
         }
+        if let Some(len) = resp.content_length() {
+            if len > max_bytes {
+                return Err(format!(
+                    "Файл {file_name} слишком большой: сервер сообщил {len} байт (лимит {max_bytes})."
+                ));
+            }
+        }
         let mut file = File::create(&tmp)
             .map_err(|e| format!("Не удалось создать {}: {e}", tmp.display()))?;
         let mut hasher = Sha1::new();
@@ -814,10 +838,15 @@ async fn download_file(
         loop {
             match resp.chunk().await {
                 Ok(Some(chunk)) => {
+                    total = total.saturating_add(chunk.len() as u64);
+                    if total > max_bytes {
+                        return Err(format!(
+                            "Файл {file_name} превысил допустимый размер ({max_bytes} байт)."
+                        ));
+                    }
                     file.write_all(&chunk)
                         .map_err(|e| format!("Не удалось записать {file_name}: {e}"))?;
                     hasher.update(&chunk);
-                    total += chunk.len() as u64;
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -1538,12 +1567,102 @@ pub fn toggle_installed(
 // Overrides extraction
 // ---------------------------------------------------------------------------
 
+struct ZipBudget {
+    used: u64,
+}
+
+impl ZipBudget {
+    fn new() -> Self {
+        Self { used: 0 }
+    }
+
+    fn remaining(&self) -> u64 {
+        MAX_ZIP_TOTAL_UNCOMPRESSED.saturating_sub(self.used)
+    }
+
+    fn check_header(&self, label: &str, size: u64, compressed: u64) -> Result<(), String> {
+        if size > MAX_ZIP_ENTRY_UNCOMPRESSED {
+            return Err(format!(
+                "Файл «{label}» в архиве слишком большой после распаковки ({size} байт)."
+            ));
+        }
+        if size > self.remaining() {
+            return Err(format!(
+                "Архив превышает допустимый суммарный размер распаковки ({} байт).",
+                MAX_ZIP_TOTAL_UNCOMPRESSED
+            ));
+        }
+        if size > 1024 * 1024 {
+            let ratio = if compressed == 0 {
+                u64::MAX
+            } else {
+                size / compressed.max(1)
+            };
+            if ratio > MAX_ZIP_COMPRESSION_RATIO {
+                return Err(format!(
+                    "Файл «{label}» в архиве подозрительно сильно сжат (похоже на zip-бомбу)."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn consume(&mut self, bytes: u64) -> Result<(), String> {
+        let next = self.used.checked_add(bytes).ok_or_else(|| {
+            "Архив превышает допустимый суммарный размер распаковки.".to_string()
+        })?;
+        if next > MAX_ZIP_TOTAL_UNCOMPRESSED {
+            return Err(format!(
+                "Архив превышает допустимый суммарный размер распаковки ({} байт).",
+                MAX_ZIP_TOTAL_UNCOMPRESSED
+            ));
+        }
+        self.used = next;
+        Ok(())
+    }
+}
+
+fn copy_zip_entry_limited<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    limit: u64,
+    label: &str,
+) -> Result<u64, String> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Не удалось распаковать «{label}»: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written = written.saturating_add(n as u64);
+        if written > limit {
+            return Err(format!(
+                "Файл «{label}» превысил допустимый размер при распаковке."
+            ));
+        }
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("Не удалось записать «{label}»: {e}"))?;
+    }
+    Ok(written)
+}
+
 fn extract_overrides(
     archive: &mut ZipArchive<File>,
     prefix: &str,
     dest: &Path,
     stats: &mut (usize, usize),
+    budget: &mut ZipBudget,
 ) -> Result<(), String> {
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "В архиве слишком много файлов ({} при лимите {MAX_ZIP_ENTRIES}).",
+            archive.len()
+        ));
+    }
     let prefix = format!("{}/", prefix.trim_matches('/'));
     for i in 0..archive.len() {
         let mut entry = archive
@@ -1564,25 +1683,47 @@ fn extract_overrides(
                 .map_err(|e| format!("Не удалось создать папку {}: {e}", target.display()))?;
             continue;
         }
+        budget.check_header(rel, entry.size(), entry.compressed_size())?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Не удалось создать папку {}: {e}", parent.display()))?;
         }
         let mut out = File::create(&target)
             .map_err(|e| format!("Не удалось записать {}: {e}", target.display()))?;
-        io::copy(&mut entry, &mut out)
-            .map_err(|e| format!("Не удалось распаковать {}: {e}", target.display()))?;
+        let limit = budget.remaining().min(MAX_ZIP_ENTRY_UNCOMPRESSED);
+        let copied = match copy_zip_entry_limited(&mut entry, &mut out, limit, rel) {
+            Ok(copied) => copied,
+            Err(err) => {
+                drop(out);
+                let _ = fs::remove_file(&target);
+                return Err(err);
+            }
+        };
+        drop(out);
+        if let Err(err) = budget.consume(copied) {
+            let _ = fs::remove_file(&target);
+            return Err(err);
+        }
         stats.0 += 1;
-        stats.1 += fs::metadata(&target).map(|m| m.len() as usize).unwrap_or(0);
+        stats.1 = stats.1.saturating_add(copied as usize);
     }
     Ok(())
 }
 
 fn read_zip_text(archive: &mut ZipArchive<File>, name: &str) -> Option<String> {
-    let mut entry = archive.by_name(name).ok()?;
-    let mut text = String::new();
-    entry.read_to_string(&mut text).ok()?;
-    Some(text)
+    let entry = archive.by_name(name).ok()?;
+    if entry.size() > MAX_ZIP_JSON_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    entry
+        .take(MAX_ZIP_JSON_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_ZIP_JSON_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -1783,6 +1924,12 @@ async fn install_modpack(
         .map_err(|e| format!("Не удалось открыть архив модпака: {e}"))?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| format!("Скачанный файл не является zip-архивом модпака: {e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "В архиве модпака слишком много файлов ({} при лимите {MAX_ZIP_ENTRIES}).",
+            archive.len()
+        ));
+    }
 
     let result: Result<ContentInstallResult, String> = if archive.by_name("modrinth.index.json").is_ok() {
         let raw = read_zip_text(&mut archive, "modrinth.index.json")
@@ -1949,9 +2096,16 @@ async fn install_mrpack_body(
     let body: Result<(), String> = async {
         // 1. Overrides (applied first, files from the index win on conflicts).
         let mut stats = (0usize, 0usize);
+        let mut zip_budget = ZipBudget::new();
         progress(on_progress, "Распаковка overrides…", -1, -1);
-        extract_overrides(archive, "overrides", &instance_dir, &mut stats)?;
-        extract_overrides(archive, "client-overrides", &instance_dir, &mut stats)?;
+        extract_overrides(archive, "overrides", &instance_dir, &mut stats, &mut zip_budget)?;
+        extract_overrides(
+            archive,
+            "client-overrides",
+            &instance_dir,
+            &mut stats,
+            &mut zip_budget,
+        )?;
 
         // 2. Files listed in modrinth.index.json.
         let client_files: Vec<&MrpackFile> = files
@@ -2217,8 +2371,15 @@ async fn import_curseforge_pack(
             manifest.overrides.trim()
         };
         let mut stats = (0usize, 0usize);
+        let mut zip_budget = ZipBudget::new();
         progress(on_progress, "Распаковка overrides…", -1, -1);
-        extract_overrides(archive, overrides, &instance_dir, &mut stats)?;
+        extract_overrides(
+            archive,
+            overrides,
+            &instance_dir,
+            &mut stats,
+            &mut zip_budget,
+        )?;
 
         // 2. Required files listed in manifest.json (best-effort through public CF mirrors).
         let required: Vec<&CfFile> = manifest
@@ -2316,6 +2477,12 @@ pub async fn import_local_modpack(
         .map_err(|e| format!("Не удалось открыть архив модпака: {e}"))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("Файл не является zip-архивом модпака: {e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "В архиве модпака слишком много файлов ({} при лимите {MAX_ZIP_ENTRIES}).",
+            archive.len()
+        ));
+    }
 
     let result = if archive.by_name("modrinth.index.json").is_ok() {
         let raw = read_zip_text(&mut archive, "modrinth.index.json")

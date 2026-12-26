@@ -4,7 +4,6 @@
   "description": "Capability for the main and logs windows",
   "windows": ["main", "logs"],
   "permissions": [
-    "core:default",
-    "opener:default"
+    "core:default"
   ]
 }

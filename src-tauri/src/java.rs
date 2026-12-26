@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -14,6 +14,12 @@ use crate::models::{
 };
 
 pub const ORACLE_DOWNLOAD_URL: &str = "https://www.oracle.com/java/technologies/downloads/";
+
+const MAX_JRE_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_ENTRIES: usize = 50_000;
+const MAX_ZIP_ENTRY_UNCOMPRESSED: u64 = 512 * 1024 * 1024;
+const MAX_ZIP_TOTAL_UNCOMPRESSED: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_ZIP_COMPRESSION_RATIO: u64 = 200;
 
 pub fn reference_download_urls(required_major: u32) -> Vec<DownloadUrlEntry> {
     vec![
@@ -376,6 +382,66 @@ fn safe_archive_path(name: &str) -> Option<PathBuf> {
     if any { Some(rel) } else { None }
 }
 
+fn check_zip_entry_limits(
+    label: &str,
+    size: u64,
+    compressed: u64,
+    total_extracted: u64,
+) -> Result<(), String> {
+    if size > MAX_ZIP_ENTRY_UNCOMPRESSED {
+        return Err(format!(
+            "Файл «{label}» в архиве Java слишком большой после распаковки ({size} байт)."
+        ));
+    }
+    if total_extracted.saturating_add(size) > MAX_ZIP_TOTAL_UNCOMPRESSED {
+        return Err(format!(
+            "Архив Java превышает допустимый суммарный размер распаковки ({} байт).",
+            MAX_ZIP_TOTAL_UNCOMPRESSED
+        ));
+    }
+    if size > 1024 * 1024 {
+        let ratio = if compressed == 0 {
+            u64::MAX
+        } else {
+            size / compressed.max(1)
+        };
+        if ratio > MAX_ZIP_COMPRESSION_RATIO {
+            return Err(format!(
+                "Файл «{label}» в архиве Java подозрительно сильно сжат (похоже на zip-бомбу)."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn copy_zip_entry_limited<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    limit: u64,
+    label: &str,
+) -> Result<u64, String> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Не удалось распаковать «{label}»: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written = written.saturating_add(n as u64);
+        if written > limit {
+            return Err(format!(
+                "Файл «{label}» превысил допустимый размер при распаковке."
+            ));
+        }
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("Не удалось записать «{label}»: {e}"))?;
+    }
+    Ok(written)
+}
+
 fn extract_zip_file(zip_path: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(dest)
         .map_err(|e| format!("Не удалось создать папку {}: {e}", dest.display()))?;
@@ -383,6 +449,13 @@ fn extract_zip_file(zip_path: &Path, dest: &Path) -> Result<(), String> {
         .map_err(|e| format!("Не удалось открыть {}: {e}", zip_path.display()))?;
     let mut archive =
         ZipArchive::new(file).map_err(|e| format!("Некорректный zip-архив Java: {e}"))?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "В архиве Java слишком много файлов ({} при лимите {MAX_ZIP_ENTRIES}).",
+            archive.len()
+        ));
+    }
+    let mut total_extracted: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
@@ -390,20 +463,34 @@ fn extract_zip_file(zip_path: &Path, dest: &Path) -> Result<(), String> {
         let Some(rel) = safe_archive_path(entry.name()) else {
             continue;
         };
-        let out_path = dest.join(rel);
+        let out_path = dest.join(&rel);
         if entry.is_dir() {
             fs::create_dir_all(&out_path)
                 .map_err(|e| format!("Не удалось создать папку {}: {e}", out_path.display()))?;
             continue;
         }
+        let label = rel.to_string_lossy().replace('\\', "/");
+        check_zip_entry_limits(&label, entry.size(), entry.compressed_size(), total_extracted)?;
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Не удалось создать папку {}: {e}", parent.display()))?;
         }
         let mut out = File::create(&out_path)
             .map_err(|e| format!("Не удалось записать {}: {e}", out_path.display()))?;
-        io::copy(&mut entry, &mut out)
-            .map_err(|e| format!("Не удалось распаковать {}: {e}", out_path.display()))?;
+        let remaining = MAX_ZIP_TOTAL_UNCOMPRESSED.saturating_sub(total_extracted);
+        let limit = remaining.min(MAX_ZIP_ENTRY_UNCOMPRESSED);
+        let copied = match copy_zip_entry_limited(&mut entry, &mut out, limit, &label) {
+            Ok(copied) => copied,
+            Err(err) => {
+                drop(out);
+                let _ = fs::remove_file(&out_path);
+                return Err(err);
+            }
+        };
+        out.flush()
+            .map_err(|e| format!("Не удалось записать {}: {e}", out_path.display()))?;
+        drop(out);
+        total_extracted = total_extracted.saturating_add(copied);
         #[cfg(unix)]
         if let Some(mode) = entry.unix_mode() {
             use std::os::unix::fs::PermissionsExt;
@@ -509,6 +596,12 @@ pub async fn ensure_java(
                 return Err(format!("Adoptium вернул HTTP {status}: {snippet}"));
             }
             let total = resp.content_length().unwrap_or(0);
+            if total > MAX_JRE_DOWNLOAD_BYTES {
+                return Err(format!(
+                    "архив Java слишком большой ({} байт, лимит {})",
+                    total, MAX_JRE_DOWNLOAD_BYTES
+                ));
+            }
             let mut stream = resp.bytes_stream();
             let mut file = tokio::fs::File::create(&zip_path)
                 .await
@@ -519,10 +612,16 @@ pub async fn ensure_java(
                 .unwrap_or_else(Instant::now);
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|e| format!("ошибка загрузки: {e}"))?;
+                downloaded = downloaded.saturating_add(chunk.len() as u64);
+                if downloaded > MAX_JRE_DOWNLOAD_BYTES {
+                    return Err(format!(
+                        "архив Java превысил допустимый размер ({} байт).",
+                        MAX_JRE_DOWNLOAD_BYTES
+                    ));
+                }
                 file.write_all(&chunk)
                     .await
                     .map_err(|e| format!("ошибка записи файла: {e}"))?;
-                downloaded += chunk.len() as u64;
                 if last_emit.elapsed() >= Duration::from_millis(350)
                     || (total > 0 && downloaded >= total)
                 {

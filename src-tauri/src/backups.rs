@@ -13,6 +13,11 @@ use crate::profiles::Profile;
 
 pub const MANIFEST_NAME: &str = "vibauncher-backup.json";
 const MANIFEST_VERSION: u32 = 1;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_BACKUP_ENTRIES: usize = 50_000;
+const MAX_BACKUP_ENTRY_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_BACKUP_TOTAL_BYTES: u64 = 20 * 1024 * 1024 * 1024;
+const MAX_BACKUP_COMPRESSION_RATIO: u64 = 200;
 
 const LIGHT_DIRS: &[&str] = &["saves", "config"];
 const FULL_DIRS: &[&str] = &["mods", "resourcepacks", "shaderpacks"];
@@ -256,9 +261,16 @@ fn entry_from_manifest(name: String, size_bytes: u64, fallback_ms: u64, manifest
 fn read_manifest_from_zip(path: &Path) -> Option<BackupManifest> {
     let file = File::open(path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
-    let mut entry = archive.by_name(MANIFEST_NAME).ok()?;
-    let mut raw = String::new();
-    entry.read_to_string(&mut raw).ok()?;
+    let entry = archive.by_name(MANIFEST_NAME).ok()?;
+    if entry.size() > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    entry.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_MANIFEST_BYTES {
+        return None;
+    }
+    let raw = String::from_utf8(buf).ok()?;
     let manifest: BackupManifest = serde_json::from_str(&raw).ok()?;
     if manifest.version != MANIFEST_VERSION {
         return None;
@@ -435,6 +447,67 @@ pub fn list_backups(data_dir: &Path, profile_id: &str) -> Result<Vec<BackupEntry
 struct RestoreItem {
     index: usize,
     parts: Vec<String>,
+    size: u64,
+}
+
+fn check_backup_entry_limits(
+    label: &str,
+    size: u64,
+    compressed: u64,
+    declared_total: u64,
+) -> Result<(), String> {
+    if size > MAX_BACKUP_ENTRY_BYTES {
+        return Err(format!(
+            "Файл «{label}» в бэкапе слишком большой ({size} байт, лимит {MAX_BACKUP_ENTRY_BYTES})."
+        ));
+    }
+    if declared_total.saturating_add(size) > MAX_BACKUP_TOTAL_BYTES {
+        return Err(format!(
+            "Бэкап превышает допустимый суммарный размер распаковки ({} байт).",
+            MAX_BACKUP_TOTAL_BYTES
+        ));
+    }
+    if size > 1024 * 1024 {
+        let ratio = if compressed == 0 {
+            u64::MAX
+        } else {
+            size / compressed.max(1)
+        };
+        if ratio > MAX_BACKUP_COMPRESSION_RATIO {
+            return Err(format!(
+                "Файл «{label}» в бэкапе подозрительно сильно сжат (похоже на zip-бомбу)."
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn copy_backup_entry_limited<R: Read, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    limit: u64,
+    label: &str,
+) -> Result<u64, String> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut written: u64 = 0;
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Не удалось восстановить «{label}»: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        written = written.saturating_add(n as u64);
+        if written > limit {
+            return Err(format!(
+                "Файл «{label}» превысил допустимый размер при восстановлении."
+            ));
+        }
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("Не удалось восстановить «{label}»: {e}"))?;
+    }
+    Ok(written)
 }
 
 pub fn restore_backup(
@@ -454,14 +527,29 @@ pub fn restore_backup(
     let mut archive = ZipArchive::new(file)
         .map_err(|e| format!("Архив «{name}» повреждён: {e}"))?;
 
+    if archive.len() > MAX_BACKUP_ENTRIES {
+        return Err(format!(
+            "В бэкапе слишком много файлов ({} при лимите {MAX_BACKUP_ENTRIES}).",
+            archive.len()
+        ));
+    }
     let manifest: BackupManifest = {
-        let mut entry = archive
+        let entry = archive
             .by_name(MANIFEST_NAME)
             .map_err(|_| "В архиве нет манифеста Vibauncher — это не бэкап лаунчера.".to_string())?;
-        let mut raw = String::new();
+        if entry.size() > MAX_MANIFEST_BYTES {
+            return Err("Манифест бэкапа слишком большой.".to_string());
+        }
+        let mut buf = Vec::new();
         entry
-            .read_to_string(&mut raw)
+            .take(MAX_MANIFEST_BYTES + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| format!("Не удалось прочитать манифест бэкапа: {e}"))?;
+        if buf.len() as u64 > MAX_MANIFEST_BYTES {
+            return Err("Манифест бэкапа слишком большой.".to_string());
+        }
+        let raw = String::from_utf8(buf)
+            .map_err(|_| "Манифест бэкапа повреждён.".to_string())?;
         let manifest: BackupManifest = serde_json::from_str(&raw)
             .map_err(|e| format!("Некорректный манифест бэкапа: {e}"))?;
         if manifest.version != MANIFEST_VERSION {
@@ -476,6 +564,7 @@ pub fn restore_backup(
 
     // First pass: validate every entry before touching the instance folder.
     let mut items: Vec<RestoreItem> = Vec::new();
+    let mut declared_total: u64 = 0;
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
@@ -493,7 +582,13 @@ pub fn restore_backup(
                 "Архив содержит файл вне разрешённых папок: «{raw_name}»."
             ));
         }
-        items.push(RestoreItem { index, parts });
+        check_backup_entry_limits(&raw_name, entry.size(), entry.compressed_size(), declared_total)?;
+        declared_total = declared_total.saturating_add(entry.size());
+        items.push(RestoreItem {
+            index,
+            parts,
+            size: entry.size(),
+        });
     }
 
     fs::create_dir_all(instance_dir)
@@ -515,8 +610,28 @@ pub fn restore_backup(
         }
         let mut out = File::create(&dest)
             .map_err(|e| format!("Не удалось записать {}: {e}", dest.display()))?;
-        let copied = io::copy(&mut entry, &mut out)
-            .map_err(|e| format!("Не удалось восстановить {}: {e}", item.parts.join("/")))?;
+        let label = item.parts.join("/");
+        let remaining = MAX_BACKUP_TOTAL_BYTES.saturating_sub(restored_bytes);
+        // Enforce caps on the actual streamed bytes, not only declared headers.
+        let copy_limit = remaining.min(MAX_BACKUP_ENTRY_BYTES);
+        let copied = match copy_backup_entry_limited(&mut entry, &mut out, copy_limit, &label) {
+            Ok(copied) => copied,
+            Err(err) => {
+                drop(out);
+                let _ = fs::remove_file(&dest);
+                return Err(err);
+            }
+        };
+        if copied != item.size {
+            drop(out);
+            let _ = fs::remove_file(&dest);
+            return Err(format!(
+                "Размер файла «{label}» в бэкапе не совпал с заголовком архива."
+            ));
+        }
+        out.flush()
+            .map_err(|e| format!("Не удалось записать {}: {e}", dest.display()))?;
+        drop(out);
         restored_files += 1;
         restored_bytes = restored_bytes.saturating_add(copied);
     }

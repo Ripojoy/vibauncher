@@ -13,6 +13,7 @@ pub mod models;
 pub mod modpack;
 pub mod mods;
 pub mod natives;
+pub mod network;
 pub mod profiles;
 pub mod servers;
 pub mod settings;
@@ -1218,32 +1219,6 @@ fn finish_login(sender: &LoginSender, settled: &Arc<AtomicBool>, result: Result<
     }
 }
 
-fn parse_oauth_redirect(url: &tauri::Url) -> Result<String, String> {
-    let mut code: Option<String> = None;
-    let mut oauth_error: Option<String> = None;
-    let mut oauth_desc: Option<String> = None;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "error" => oauth_error = Some(value.into_owned()),
-            "error_description" => oauth_desc = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    if let Some(c) = code {
-        if !c.is_empty() {
-            return Ok(c);
-        }
-    }
-    if let Some(err) = oauth_error {
-        return Err(match oauth_desc {
-            Some(desc) if !desc.is_empty() => format!("Microsoft OAuth error: {err} ({desc})"),
-            _ => format!("Microsoft OAuth error: {err}"),
-        });
-    }
-    Err("Не удалось получить код авторизации Microsoft.".to_string())
-}
-
 #[tauri::command]
 async fn login_microsoft(app: AppHandle, state: State<'_, AppState>) -> Result<Session, String> {
     let Ok(data_dir) = data_dir(&app) else {
@@ -1256,7 +1231,8 @@ async fn login_microsoft(app: AppHandle, state: State<'_, AppState>) -> Result<S
         let _ = old.close();
     }
 
-    let Ok(url) = tauri::Url::parse(&auth::authorize_url()) else {
+    let oauth_state = auth::generate_oauth_state();
+    let Ok(url) = tauri::Url::parse(&auth::authorize_url(&oauth_state)) else {
         return Ok(session_error(
             "Не удалось сформировать ссылку входа Microsoft.".to_string(),
         ));
@@ -1269,13 +1245,14 @@ async fn login_microsoft(app: AppHandle, state: State<'_, AppState>) -> Result<S
     let app_nav = app.clone();
     let sender_nav = sender.clone();
     let settled_nav = settled.clone();
+    let state_nav = oauth_state.clone();
     let builder = WebviewWindowBuilder::new(&app, LOGIN_WINDOW_LABEL, WebviewUrl::External(url))
         .title("Вход — Microsoft")
         .inner_size(520.0, 680.0)
         .center()
         .on_navigation(move |nav_url| {
-            if nav_url.as_str().starts_with(auth::MS_REDIRECT_PREFIX) {
-                let result = parse_oauth_redirect(nav_url);
+            if auth::is_oauth_redirect(nav_url) {
+                let result = auth::parse_oauth_redirect(nav_url, &state_nav);
                 finish_login(&sender_nav, &settled_nav, result);
                 if let Some(w) = app_nav.get_webview_window(LOGIN_WINDOW_LABEL) {
                     let _ = w.close();
@@ -1318,11 +1295,12 @@ async fn login_microsoft(app: AppHandle, state: State<'_, AppState>) -> Result<S
     let win_poll = win.clone();
     let sender_poll = sender.clone();
     let settled_poll = settled.clone();
+    let state_poll = oauth_state.clone();
     tokio::spawn(async move {
         while !settled_poll.load(Ordering::SeqCst) {
             if let Ok(current) = win_poll.url() {
-                if current.as_str().starts_with(auth::MS_REDIRECT_PREFIX) {
-                    let result = parse_oauth_redirect(&current);
+                if auth::is_oauth_redirect(&current) {
+                    let result = auth::parse_oauth_redirect(&current, &state_poll);
                     finish_login(&sender_poll, &settled_poll, result);
                     let _ = win_poll.close();
                     break;
@@ -2154,6 +2132,10 @@ async fn play_game(
                     );
                 }
             }
+            // The world is closed with the game, so the UPnP port mapping is no longer needed.
+            tauri::async_runtime::spawn(async {
+                network::cleanup_mappings().await;
+            });
             let _ = app_for_exit.emit("game:exit", exit.clone());
             // Crashes always bring the logs window to the front.
             if crashed {
@@ -2714,9 +2696,19 @@ pub fn run() {
             restore_backup,
             delete_backup,
             open_backups_folder,
+            network::network_status,
+            network::detect_lan_port,
+            network::open_lan_port,
+            network::close_lan_port,
+            network::close_all_lan_ports,
             updater::check_for_update,
             updater::install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(network::cleanup_mappings());
+            }
+        });
 }

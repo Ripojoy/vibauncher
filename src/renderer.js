@@ -20,6 +20,7 @@ const CONTENT_GROUPS = [
 // screenshots, crash reports and zip backups).
 const BUILD_EXTRA_TABS = [
   { key: 'servers', title: 'Серверы', emoji: '🌐', cls: 'servers' },
+  { key: 'network', title: 'Сетевая игра', emoji: '📡', cls: 'network' },
   { key: 'worlds', title: 'Миры', emoji: '🌍', cls: 'worlds' },
   { key: 'screenshots', title: 'Скриншоты', emoji: '📸', cls: 'shots' },
   { key: 'crashes', title: 'Краши', emoji: '💥', cls: 'crashes' },
@@ -1451,6 +1452,10 @@ $('editProfileBtn').addEventListener('click', () => {
 async function deleteBuildProfile(profile) {
   if (!profile || !profile.id) return false;
   if (profileSaving) return false;
+  if (gameRunning && runningProfileId === profile.id) {
+    toast('Нельзя удалить сборку, пока игра запущена. Закройте игру и попробуйте снова.', 'error');
+    return false;
+  }
   const ok = await uiConfirm(
     `Удалить сборку «${profile.name}»? Файлы игры, инстансы и сохранения удалены не будут.`,
     { title: 'Удалить сборку?', confirmLabel: 'Удалить', danger: true }
@@ -3483,12 +3488,26 @@ if ($('contentScopeExitBtn')) {
 // ---------------------------------------------------------------------------
 // Versions modal & install
 // ---------------------------------------------------------------------------
+function clearContentProgress() {
+  const wrap = $('contentProgress');
+  if (!wrap) return;
+  wrap.hidden = true;
+  const fill = $('contentProgressFill');
+  if (fill) {
+    fill.className = 'progress-fill';
+    fill.style.width = '0%';
+  }
+  const label = $('contentProgressLabel');
+  if (label) label.textContent = '';
+}
+
 function setVersionsProgress(payload) {
   const wrap = $('versionsProgress');
   const fill = $('versionsProgressFill');
   const label = $('versionsProgressLabel');
   if (!payload) {
     wrap.hidden = true;
+    clearContentProgress();
     return;
   }
   wrap.hidden = false;
@@ -3503,7 +3522,12 @@ function setVersionsProgress(payload) {
     fill.classList.add('indeterminate');
     fill.style.width = '100%';
   }
-  // Mirror progress in the content view as well.
+  // Mirror progress in the content view as well, except while the auto-build
+  // wizard is running: its progress belongs to the wizard modal and must not
+  // leave a stale bar in the content view afterwards.
+  if (typeof wizardState !== 'undefined' && wizardState && wizardState.busy) {
+    return;
+  }
   const mainWrap = $('contentProgress');
   const mainFill = $('contentProgressFill');
   mainWrap.hidden = false;
@@ -5002,6 +5026,17 @@ function openBuildContextMenu(profile, x, y) {
   });
   menu.appendChild(openBtn);
 
+  const editBtn = document.createElement('button');
+  editBtn.type = 'button';
+  editBtn.className = 'context-menu-item';
+  editBtn.textContent = '✏️ Изменить';
+  editBtn.title = 'Название, версия, загрузчик, оперативная память и другие настройки сборки';
+  editBtn.addEventListener('click', () => {
+    closeBuildContextMenu();
+    openEditor(profile, profile);
+  });
+  menu.appendChild(editBtn);
+
   const duplicateBtn = document.createElement('button');
   duplicateBtn.type = 'button';
   duplicateBtn.className = 'context-menu-item';
@@ -5047,6 +5082,21 @@ function openBuildContextMenu(profile, x, y) {
     });
   }
   menu.appendChild(hideBtn);
+
+  const dangerSep = document.createElement('div');
+  dangerSep.className = 'context-menu-sep';
+  menu.appendChild(dangerSep);
+
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'context-menu-item danger';
+  deleteBtn.textContent = '🗑 Удалить сборку';
+  deleteBtn.title = 'Удалить сборку из лаунчера (файлы игры и сохранения останутся на диске)';
+  deleteBtn.addEventListener('click', () => {
+    closeBuildContextMenu();
+    deleteBuildProfile(profile);
+  });
+  menu.appendChild(deleteBtn);
 
   menu.hidden = false;
   menu.style.left = '0px';
@@ -5263,6 +5313,7 @@ function extraTabState(profileId, kind) {
 
 function extraTabCommand(kind) {
   if (kind === 'servers') return 'get_servers';
+  if (kind === 'network') return 'network_status';
   if (kind === 'worlds') return 'list_worlds';
   if (kind === 'screenshots') return 'list_screenshots';
   if (kind === 'crashes') return 'list_crashes';
@@ -5280,9 +5331,9 @@ async function loadBuildExtra(profileId, kind, force = false) {
   st.loading = true;
   st.error = null;
   try {
-    const data = await invoke(cmd, { profileId });
+    const data = await invoke(cmd, kind === 'network' ? {} : { profileId });
     if (seq !== st.seq) return st;
-    st.data = kind === 'compat' ? data || null : Array.isArray(data) ? data : [];
+    st.data = kind === 'compat' || kind === 'network' ? data || null : Array.isArray(data) ? data : [];
     st.loaded = true;
   } catch (err) {
     if (seq !== st.seq) return st;
@@ -6566,6 +6617,286 @@ function buildServersTab(profile, st) {
   return frag;
 }
 
+// --- Network tab (UPnP LAN port forwarding) --------------------------------
+
+function networkUi(st) {
+  if (!st.ui) {
+    st.ui = { port: '', busy: false, detectBusy: false, opened: null, actionError: null };
+  }
+  return st.ui;
+}
+
+function networkActionError(frag, ui) {
+  if (!ui.actionError) return;
+  const box = document.createElement('div');
+  box.className = 'notice error build-extra-error network-action-error';
+  box.textContent = ui.actionError;
+  frag.appendChild(box);
+}
+
+function networkMappingRow(profile, st, mapping, ui) {
+  const row = document.createElement('div');
+  row.className = 'server-item network-mapping';
+
+  const info = document.createElement('div');
+  info.className = 'network-mapping-info';
+  const address = document.createElement('div');
+  address.className = 'network-address';
+  address.textContent = mapping.publicAddress || '';
+  info.appendChild(address);
+  const sub = document.createElement('div');
+  sub.className = 'muted small';
+  sub.textContent = `TCP-порт ${mapping.port} → ${mapping.internalIp}:${mapping.port}`;
+  info.appendChild(sub);
+  row.appendChild(info);
+
+  const actions = document.createElement('div');
+  actions.className = 'row-actions';
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'btn small tonal';
+  copy.textContent = '📋 Копировать';
+  copy.disabled = !mapping.publicAddress || ui.busy;
+  copy.addEventListener('click', () => {
+    copyToClipboard(mapping.publicAddress, 'Адрес для друга скопирован.');
+  });
+  actions.appendChild(copy);
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'btn small ghost-danger';
+  close.textContent = 'Закрыть';
+  close.title = 'Снять правило проброса порта на роутере';
+  close.disabled = ui.busy;
+  close.addEventListener('click', async () => {
+    if (ui.busy) return;
+    ui.busy = true;
+    ui.actionError = null;
+    renderBuildsView();
+    try {
+      await invoke('close_lan_port', { port: mapping.port });
+      if (st.data && Array.isArray(st.data.mappedPorts)) {
+        st.data.mappedPorts = st.data.mappedPorts.filter((p) => p.port !== mapping.port);
+      }
+      if (ui.opened && ui.opened.port === mapping.port) ui.opened = null;
+      toast(`Доступ к порту ${mapping.port} закрыт.`);
+    } catch (err) {
+      ui.actionError = errorText(err);
+    } finally {
+      ui.busy = false;
+      renderBuildsView();
+    }
+  });
+  actions.appendChild(close);
+  row.appendChild(actions);
+  return row;
+}
+
+function buildNetworkTab(profile, st) {
+  const ui = networkUi(st);
+  const frag = document.createDocumentFragment();
+  const data = st.data || {};
+  const mapped = Array.isArray(data.mappedPorts) ? data.mappedPorts : [];
+
+  const bar = document.createElement('div');
+  bar.className = 'build-extra-bar';
+  bar.appendChild(extraRefreshButton(profile, 'network', st.loading || ui.detectBusy));
+  if (mapped.length) {
+    const closeAll = document.createElement('button');
+    closeAll.type = 'button';
+    closeAll.className = 'btn small ghost-danger';
+    closeAll.textContent = 'Закрыть все порты';
+    closeAll.disabled = ui.busy;
+    closeAll.addEventListener('click', async () => {
+      if (ui.busy) return;
+      ui.busy = true;
+      ui.actionError = null;
+      renderBuildsView();
+      try {
+        await invoke('close_all_lan_ports');
+        if (st.data) st.data.mappedPorts = [];
+        ui.opened = null;
+        toast('Все правила проброса портов закрыты.');
+      } catch (err) {
+        ui.actionError = errorText(err);
+      } finally {
+        ui.busy = false;
+        renderBuildsView();
+      }
+    });
+    bar.appendChild(closeAll);
+  }
+  frag.appendChild(bar);
+  frag.appendChild(
+    extraHint(
+      'Откройте мир в Minecraft (Esc → «Открыть для сети»), затем нажмите «Определить порт» или введите порт из чата вручную. Лаунчер попросит роутер открыть TCP-порт по UPnP — друг подключится по адресу «Сетевая игра → Добавить сервер».'
+    )
+  );
+
+  if (st.error) {
+    frag.appendChild(extraErrorBox(profile, 'network', st.error));
+    return frag;
+  }
+  if (!st.loaded) {
+    frag.appendChild(extraPlaceholder('Проверка сети и UPnP-роутера…'));
+    return frag;
+  }
+
+  const status = document.createElement('div');
+  status.className = `notice network-status ${data.upnpAvailable ? 'info' : 'warn'}`;
+  const statusTitle = document.createElement('div');
+  statusTitle.className = 'network-status-title';
+  statusTitle.textContent = data.upnpAvailable
+    ? 'UPnP-роутер найден'
+    : 'UPnP-роутер не найден';
+  status.appendChild(statusTitle);
+
+  const facts = [
+    ['Локальный IP', data.localIp || '—'],
+    ['Внешний IP', data.externalIp || '—'],
+    ['Шлюз UPnP', data.gateway || '—'],
+  ];
+  const grid = document.createElement('div');
+  grid.className = 'network-facts';
+  for (const [label, value] of facts) {
+    const item = document.createElement('div');
+    item.className = 'network-fact';
+    const k = document.createElement('span');
+    k.className = 'network-fact-label';
+    k.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'network-fact-value';
+    v.textContent = value;
+    item.appendChild(k);
+    item.appendChild(v);
+    grid.appendChild(item);
+  }
+  status.appendChild(grid);
+  frag.appendChild(status);
+
+  if (data.error) {
+    const errBox = document.createElement('div');
+    errBox.className = 'notice warn build-extra-error network-data-error';
+    errBox.textContent = data.error;
+    frag.appendChild(errBox);
+  }
+  if (data.warning) {
+    const warnBox = document.createElement('div');
+    warnBox.className = 'notice warn build-extra-error network-data-error';
+    warnBox.textContent = data.warning;
+    frag.appendChild(warnBox);
+  }
+  networkActionError(frag, ui);
+
+  if (mapped.length) {
+    const list = document.createElement('div');
+    list.className = 'server-list network-list';
+    for (const mapping of mapped) {
+      list.appendChild(networkMappingRow(profile, st, mapping, ui));
+    }
+    frag.appendChild(list);
+  }
+
+  const form = document.createElement('div');
+  form.className = 'network-form';
+  const field = document.createElement('label');
+  field.className = 'field network-port-field';
+  const fieldLabel = document.createElement('span');
+  fieldLabel.className = 'field-label';
+  fieldLabel.textContent = 'Порт для проброса (TCP)';
+  field.appendChild(fieldLabel);
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.className = 'input';
+  input.min = '1024';
+  input.max = '65535';
+  input.placeholder = '25565';
+  input.value = ui.port || '';
+  input.disabled = ui.busy || ui.detectBusy;
+  input.addEventListener('input', () => {
+    ui.port = input.value;
+  });
+  field.appendChild(input);
+  form.appendChild(field);
+
+  const detectBtn = document.createElement('button');
+  detectBtn.type = 'button';
+  detectBtn.className = 'btn small tonal';
+  detectBtn.textContent = ui.detectBusy ? 'Поиск в логе…' : '🔎 Определить порт';
+  detectBtn.title = 'Найти «Local game hosted on port …» в logs/latest.log этой сборки';
+  detectBtn.disabled = ui.busy || ui.detectBusy;
+  detectBtn.addEventListener('click', async () => {
+    if (ui.detectBusy || ui.busy) return;
+    ui.detectBusy = true;
+    ui.actionError = null;
+    renderBuildsView();
+    try {
+      const port = await invoke('detect_lan_port', { profileId: profile.id });
+      if (port) {
+        ui.port = String(port);
+        toast(`Порт из лога Minecraft: ${port}.`);
+      } else {
+        ui.actionError =
+          'В последнем логе Minecraft не найден открытый для сети мир. Откройте мир в игре (Esc → «Открыть для сети») и нажмите «Определить порт» ещё раз.';
+      }
+    } catch (err) {
+      ui.actionError = errorText(err);
+    } finally {
+      ui.detectBusy = false;
+      renderBuildsView();
+    }
+  });
+  form.appendChild(detectBtn);
+
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'btn small primary';
+  openBtn.textContent = ui.busy ? 'Открываю порт…' : '📡 Открыть доступ';
+  openBtn.disabled = ui.busy || ui.detectBusy;
+  openBtn.addEventListener('click', async () => {
+    if (ui.busy || ui.detectBusy) return;
+    const port = Number(ui.port);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+      ui.actionError = 'Укажите порт от 1024 до 65535 (например, 25565 или порт из чата Minecraft).';
+      renderBuildsView();
+      return;
+    }
+    ui.busy = true;
+    ui.actionError = null;
+    renderBuildsView();
+    try {
+      const res = await invoke('open_lan_port', { port });
+      ui.opened = res;
+      if (!st.data) st.data = {};
+      if (!Array.isArray(st.data.mappedPorts)) st.data.mappedPorts = [];
+      if (!st.data.mappedPorts.some((p) => p.port === res.port)) {
+        st.data.mappedPorts.push({
+          port: res.port,
+          publicAddress: res.publicAddress,
+          internalIp: res.internalIp,
+          externalIp: res.externalIp,
+        });
+      }
+      toast(`Порт ${port} открыт для друзей.`);
+    } catch (err) {
+      ui.actionError = errorText(err);
+    } finally {
+      ui.busy = false;
+      renderBuildsView();
+    }
+  });
+  form.appendChild(openBtn);
+  frag.appendChild(form);
+
+  const help = document.createElement('div');
+  help.className = 'notice info network-help';
+  help.textContent =
+    'Друг добавляет сервер: Minecraft → «Сетевая игра» → «Добавить сервер» → адрес из строки выше. Доступ работает, пока мир открыт для сети и правило не закрыто; при выходе из игры лаунчер сам снимает проброс. UPnP — это проброс порта на вашем роутере, а не туннель через сервер: нужен публичный IP и включённый UPnP. Если провайдер прячет вас за NAT, используйте Radmin VPN, ZeroTier или Tailscale.';
+  frag.appendChild(help);
+
+  return frag;
+}
+
 function worldCard(profile, world) {
   const card = document.createElement('div');
   card.className = 'world-card';
@@ -6955,6 +7286,7 @@ function buildExtraSection(profile, def) {
   const st = extraTabState(profile.id, def.key);
   if (!st.loaded && !st.loading) loadBuildExtra(profile.id, def.key);
   if (def.key === 'servers') return buildServersTab(profile, st);
+  if (def.key === 'network') return buildNetworkTab(profile, st);
   if (def.key === 'worlds') return buildWorldsTab(profile, st);
   if (def.key === 'screenshots') return buildScreenshotsTab(profile, st);
   if (def.key === 'crashes') return buildCrashesTab(profile, st);
@@ -7512,13 +7844,12 @@ function closeLogModal() {
   navNotifyModalClosed('logModal');
 }
 
-async function copyLogText() {
-  const text = logModalCopyText || '';
+async function copyToClipboard(text, okMessage = 'Скопировано в буфер обмена.') {
   if (!text) return;
   try {
     if (navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(text);
-      toast('Текст скопирован в буфер обмена.', 'success');
+      toast(okMessage, 'success');
       return;
     }
   } catch (_) {}
@@ -7531,13 +7862,16 @@ async function copyLogText() {
     ta.select();
     const ok = document.execCommand('copy');
     document.body.removeChild(ta);
-    toast(
-      ok ? 'Текст скопирован в буфер обмена.' : 'Не удалось скопировать текст.',
-      ok ? 'success' : 'error'
-    );
+    toast(ok ? okMessage : 'Не удалось скопировать текст.', ok ? 'success' : 'error');
   } catch (_) {
     toast('Не удалось скопировать текст.', 'error');
   }
+}
+
+async function copyLogText() {
+  const text = logModalCopyText || '';
+  if (!text) return;
+  await copyToClipboard(text, 'Текст скопирован в буфер обмена.');
 }
 
 if ($('logModalCloseBtn')) $('logModalCloseBtn').addEventListener('click', closeLogModal);
@@ -8912,6 +9246,9 @@ listen('game:exit', (event) => {
     $('status').textContent = 'Игра закрыта.';
     $('status').className = 'status-line ok';
   }
+  for (const key of Array.from(buildsState.extras.keys())) {
+    if (key.endsWith('::network')) buildsState.extras.delete(key);
+  }
   updatePlayState();
   renderBuildsView();
   detailsCache.clear();
@@ -8922,7 +9259,10 @@ listen('game:exit', (event) => {
 function onLaunchOutcome(profileId) {
   // Crash/failed launches add a launcher entry to the «Краши» tab and always
   // change play statistics, so drop the cached views.
-  if (profileId) buildsState.extras.delete(`${profileId}::crashes`);
+  if (profileId) {
+    buildsState.extras.delete(`${profileId}::crashes`);
+    buildsState.extras.delete(`${profileId}::network`);
+  }
   invalidateStats();
 }
 
@@ -9211,6 +9551,7 @@ function closeModpackWizard(force = false) {
   if (modal) modal.hidden = true;
   navNotifyModalClosed('modpackWizard');
   wizardState.open = false;
+  clearContentProgress();
 }
 
 function wizardInvalidatePlan() {
@@ -9997,11 +10338,13 @@ async function wizardRunInstall(active, options = {}) {
     wizardState.installStage = 'Готово';
     wizardState.installError = null;
     wizardState.busy = false;
+    clearContentProgress();
     renderWizard();
   } catch (err) {
     wizardState.busy = false;
     wizardState.installError = errorText(err);
     wizardState.installStage = 'Ошибка';
+    clearContentProgress();
     renderWizard();
   }
 }
@@ -10147,6 +10490,7 @@ async function startWizardQuick() {
     wizardState.busy = false;
     wizardState.installError = errorText(err);
     wizardState.installStage = 'Ошибка';
+    clearContentProgress();
     renderWizard();
   }
 }

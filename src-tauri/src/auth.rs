@@ -1,15 +1,16 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::models::{LaunchSession, Session};
 
 pub const MS_CLIENT_ID: &str = "00000000402b5328";
 pub const MS_REDIRECT_URI: &str = "https://login.live.com/oauth20_desktop.srf";
-pub const MS_REDIRECT_PREFIX: &str = "https://login.live.com/oauth20_desktop.srf";
 const MS_AUTHORIZE_URL: &str = "https://login.live.com/oauth20_authorize.srf";
 const MS_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
 const XBL_AUTH_URL: &str = "https://user.auth.xboxlive.com/user/authenticate";
@@ -146,10 +147,73 @@ pub fn logout(data_dir: &Path) {
     crate::ely::clear_auth(data_dir);
 }
 
-pub fn authorize_url() -> String {
+/// Generates a random-looking per-login OAuth `state` value. `sha2` is already
+/// a dependency, so we avoid adding a separate RNG crate for this one token.
+pub fn generate_oauth_state() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seed = format!("{now}:{}:{counter}", std::process::id());
+    let mut hasher = Sha256::new();
+    hasher.update(seed.as_bytes());
+    hasher.update(b"vibauncher-oauth-state");
+    hex::encode(hasher.finalize())
+}
+
+pub fn authorize_url(state: &str) -> String {
     format!(
-        "{MS_AUTHORIZE_URL}?client_id={MS_CLIENT_ID}&response_type=code&redirect_uri=https%3A%2F%2Flogin.live.com%2Foauth20_desktop.srf&scope=XboxLive.signin%20offline_access&prompt=select_account"
+        "{MS_AUTHORIZE_URL}?client_id={MS_CLIENT_ID}&response_type=code&redirect_uri=https%3A%2F%2Flogin.live.com%2Foauth20_desktop.srf&scope=XboxLive.signin%20offline_access&prompt=select_account&state={state}"
     )
+}
+
+/// Strict check that a URL is exactly the Microsoft OAuth redirect endpoint.
+/// A plain string prefix check is unsafe: `...desktop.srf@evil.com` or
+/// `...desktop.srf.evil.com` would also match it.
+pub fn is_oauth_redirect(url: &tauri::Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("login.live.com")
+        && url.port().is_none_or(|port| port == 443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/oauth20_desktop.srf"
+}
+
+/// Parses the OAuth redirect and verifies the CSRF `state` value.
+pub fn parse_oauth_redirect(url: &tauri::Url, expected_state: &str) -> Result<String, String> {
+    let mut code: Option<String> = None;
+    let mut oauth_error: Option<String> = None;
+    let mut oauth_desc: Option<String> = None;
+    let mut state: Option<String> = None;
+    for (key, value) in url.query_pairs() {
+        match key.as_ref() {
+            "code" => code = Some(value.into_owned()),
+            "error" => oauth_error = Some(value.into_owned()),
+            "error_description" => oauth_desc = Some(value.into_owned()),
+            "state" => state = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    if expected_state.is_empty() || state.as_deref() != Some(expected_state) {
+        return Err(
+            "Не удалось подтвердить безопасность входа Microsoft (параметр state не совпал). Попробуйте войти ещё раз."
+                .to_string(),
+        );
+    }
+    if let Some(c) = code {
+        if !c.is_empty() {
+            return Ok(c);
+        }
+    }
+    if let Some(err) = oauth_error {
+        return Err(match oauth_desc {
+            Some(desc) if !desc.is_empty() => format!("Microsoft OAuth error: {err} ({desc})"),
+            _ => format!("Microsoft OAuth error: {err}"),
+        });
+    }
+    Err("Не удалось получить код авторизации Microsoft.".to_string())
 }
 
 pub fn timeout_error() -> String {
@@ -652,5 +716,97 @@ mod tests {
         assert!(load_offline_auth(&dir).is_none());
         assert!(!crate::ely::has_saved(&dir));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn url(raw: &str) -> tauri::Url {
+        tauri::Url::parse(raw).expect("parse test url")
+    }
+
+    #[test]
+    fn authorize_url_carries_state() {
+        let state = generate_oauth_state();
+        let built = authorize_url(&state);
+        assert!(built.contains(&format!("state={state}")), "{built}");
+        assert!(built.starts_with("https://login.live.com/oauth20_authorize.srf?"), "{built}");
+        assert_eq!(state.len(), 64);
+        assert_ne!(state, generate_oauth_state());
+        assert!(state.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn oauth_redirect_requires_exact_origin_and_path() {
+        assert!(is_oauth_redirect(&url(
+            "https://login.live.com/oauth20_desktop.srf?code=c&state=s"
+        )));
+        assert!(is_oauth_redirect(&url(
+            "https://login.live.com:443/oauth20_desktop.srf"
+        )));
+        // Prefix-confusion tricks that a naive starts_with() would accept.
+        assert!(!is_oauth_redirect(&url(
+            "https://login.live.com/oauth20_desktop.srf@evil.example/?code=c"
+        )));
+        assert!(!is_oauth_redirect(&url(
+            "https://login.live.com/oauth20_desktop.srf.evil.example/?code=c"
+        )));
+        assert!(!is_oauth_redirect(&url(
+            "https://login.live.com.evil.example/oauth20_desktop.srf?code=c"
+        )));
+        assert!(!is_oauth_redirect(&url(
+            "http://login.live.com/oauth20_desktop.srf?code=c"
+        )));
+        assert!(!is_oauth_redirect(&url(
+            "https://login.live.com/oauth20_desktop.srf/extra?code=c"
+        )));
+        assert!(!is_oauth_redirect(&url(
+            "https://login.live.com/oauth20_authorize.srf?code=c"
+        )));
+        assert!(!is_oauth_redirect(&url(
+            "https://evil.example/oauth20_desktop.srf?code=c"
+        )));
+    }
+
+    #[test]
+    fn parse_oauth_redirect_checks_state_and_errors() {
+        let ok = parse_oauth_redirect(
+            &url("https://login.live.com/oauth20_desktop.srf?code=abc123&state=good"),
+            "good",
+        )
+        .expect("valid redirect");
+        assert_eq!(ok, "abc123");
+
+        let bad_state = parse_oauth_redirect(
+            &url("https://login.live.com/oauth20_desktop.srf?code=abc123&state=evil"),
+            "good",
+        )
+        .unwrap_err();
+        assert!(bad_state.contains("state"), "{bad_state}");
+
+        let missing_state = parse_oauth_redirect(
+            &url("https://login.live.com/oauth20_desktop.srf?code=abc123"),
+            "good",
+        )
+        .unwrap_err();
+        assert!(missing_state.contains("state"), "{missing_state}");
+
+        let oauth_err = parse_oauth_redirect(
+            &url("https://login.live.com/oauth20_desktop.srf?error=access_denied&error_description=no&state=good"),
+            "good",
+        )
+        .unwrap_err();
+        assert!(oauth_err.contains("access_denied"), "{oauth_err}");
+
+        let wrong_state_error = parse_oauth_redirect(
+            &url("https://login.live.com/oauth20_desktop.srf?error=access_denied&state=evil"),
+            "good",
+        )
+        .unwrap_err();
+        assert!(wrong_state_error.contains("state"), "{wrong_state_error}");
+
+        let empty_code = parse_oauth_redirect(
+            &url("https://login.live.com/oauth20_desktop.srf?code=&state=good"),
+            "good",
+        )
+        .unwrap_err();
+        assert!(empty_code.contains("код"), "{empty_code}");
     }
 }

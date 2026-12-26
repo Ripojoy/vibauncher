@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::{Read, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -20,6 +22,11 @@ pub const RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.net/"
 const ASSET_CONCURRENCY: usize = 24;
 const DOWNLOAD_ATTEMPTS: u32 = 3;
 const MANIFEST_TTL_SECS: u64 = 3600;
+/// Upper bound for `fetch_bytes` (metadata, manifests, small JSON files).
+const DEFAULT_FETCH_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+/// Upper bound for a single streamed file when its size is not known in advance.
+const MAX_FILE_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 10;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct LatestVersions {
@@ -67,8 +74,17 @@ fn sha1_bytes(bytes: &[u8]) -> String {
 }
 
 fn sha1_file(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
-    Some(sha1_bytes(&bytes))
+    let mut file = fs::File::open(path).ok()?;
+    let mut hasher = Sha1::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buf).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Some(hex::encode(hasher.finalize()))
 }
 
 fn file_matches(path: &Path, expected_sha1: Option<&str>, expected_size: Option<u64>) -> bool {
@@ -89,26 +105,149 @@ fn file_matches(path: &Path, expected_sha1: Option<&str>, expected_size: Option<
     true
 }
 
+/// Returns true for hosts that must never be reached by launcher downloads:
+/// localhost names and literal loopback/private/link-local/CGNAT addresses.
+pub fn is_blocked_download_host(host: &str) -> bool {
+    let lower = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+    {
+        return true;
+    }
+    let Ok(ip) = lower.parse::<IpAddr>() else {
+        return false;
+    };
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validates a download URL before any request is made: only public HTTPS hosts.
+pub fn ensure_safe_public_url(url: &str) -> Result<reqwest::Url, String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Некорректная ссылка {url}: {e}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "Ссылка должна использовать HTTPS: {}",
+            parsed.as_str()
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("В ссылке нет хоста: {url}"))?;
+    if is_blocked_download_host(host) {
+        return Err(format!(
+            "Ссылка ведёт на локальный или служебный адрес и заблокирована: {url}"
+        ));
+    }
+    Ok(parsed)
+}
+
 pub fn make_client() -> Result<reqwest::Client, String> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_REDIRECTS {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "слишком много перенаправлений",
+            ));
+        }
+        let url = attempt.url();
+        if url.scheme() != "https" {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "перенаправление на не-HTTPS адрес запрещено",
+            ));
+        }
+        let blocked = url
+            .host_str()
+            .map(is_blocked_download_host)
+            .unwrap_or(true);
+        if blocked {
+            return attempt.error(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "перенаправление на локальный адрес запрещено",
+            ));
+        }
+        attempt.follow()
+    });
+
     reqwest::Client::builder()
         .user_agent(format!("Vibauncher/{}", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(300))
+        .https_only(true)
+        .redirect(redirect_policy)
         .build()
         .map_err(|e| format!("Не удалось создать HTTP-клиент: {e}"))
 }
 
-pub async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+/// Fetches a small response into memory with a hard byte limit.
+pub async fn fetch_bytes_limited(
+    client: &reqwest::Client,
+    url: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    ensure_safe_public_url(url)?;
     let mut last_err = String::new();
     for attempt in 1..=DOWNLOAD_ATTEMPTS {
         match client.get(url).send().await {
             Ok(resp) => {
                 if !resp.status().is_success() {
                     last_err = format!("HTTP {}", resp.status());
+                } else if resp
+                    .content_length()
+                    .is_some_and(|len| len > max_bytes)
+                {
+                    last_err = format!(
+                        "ответ слишком большой (Content-Length больше {} байт)",
+                        max_bytes
+                    );
                 } else {
-                    match resp.bytes().await {
-                        Ok(bytes) => return Ok(bytes.to_vec()),
-                        Err(e) => last_err = format!("ошибка чтения ответа: {e}"),
+                    let mut stream = resp.bytes_stream();
+                    let mut out: Vec<u8> = Vec::new();
+                    let mut read_err: Option<String> = None;
+                    while let Some(chunk) = stream.next().await {
+                        match chunk {
+                            Ok(bytes) => {
+                                if out.len() as u64 + bytes.len() as u64 > max_bytes {
+                                    read_err = Some(format!(
+                                        "ответ превысил лимит {} байт",
+                                        max_bytes
+                                    ));
+                                    break;
+                                }
+                                out.extend_from_slice(&bytes);
+                            }
+                            Err(e) => {
+                                read_err = Some(format!("ошибка чтения ответа: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                    match read_err {
+                        Some(e) => last_err = e,
+                        None => return Ok(out),
                     }
                 }
             }
@@ -121,7 +260,12 @@ pub async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>,
     Err(format!("{url}: {last_err}"))
 }
 
+pub async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    fetch_bytes_limited(client, url, DEFAULT_FETCH_LIMIT_BYTES).await
+}
+
 /// Downloads a file if missing or invalid. Returns true if a download happened.
+/// The response is streamed to a `.part` file and bounded in size.
 pub async fn ensure_file(
     client: &reqwest::Client,
     url: &str,
@@ -138,35 +282,83 @@ pub async fn ensure_file(
     if file_matches(dest, check_sha1, expected_size) {
         return Ok(false);
     }
+    ensure_safe_public_url(url)?;
 
-    let bytes = fetch_bytes(client, url).await?;
-    if let Some(expected) = expected_sha1 {
-        let actual = sha1_bytes(&bytes);
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(format!(
-                "SHA1 не совпал для {url}: ожидалось {expected}, получено {actual}"
-            ));
-        }
-    }
-    if let Some(expected) = expected_size {
-        if bytes.len() as u64 != expected {
-            return Err(format!(
-                "Размер файла не совпал для {url}: ожидалось {expected}, получено {}",
-                bytes.len()
-            ));
-        }
-    }
-
+    let max_bytes = expected_size.unwrap_or(MAX_FILE_DOWNLOAD_BYTES);
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Не удалось создать папку {}: {e}", parent.display()))?;
     }
     let tmp = dest.with_extension("part");
-    fs::write(&tmp, &bytes)
-        .map_err(|e| format!("Не удалось записать {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, dest)
-        .map_err(|e| format!("Не удалось переместить {}: {e}", dest.display()))?;
-    Ok(true)
+
+    let mut last_err = String::new();
+    for attempt in 1..=DOWNLOAD_ATTEMPTS {
+        let _ = fs::remove_file(&tmp);
+        let attempt_result: Result<(), String> = async {
+            let mut resp = client
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| format!("сетевая ошибка: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status()));
+            }
+            if resp.content_length().is_some_and(|len| len > max_bytes) {
+                return Err(format!(
+                    "размер ответа больше допустимого лимита {max_bytes} байт"
+                ));
+            }
+
+            let mut file = fs::File::create(&tmp)
+                .map_err(|e| format!("Не удалось записать {}: {e}", tmp.display()))?;
+            let mut hasher = Sha1::new();
+            let mut total: u64 = 0;
+            while let Some(chunk) = resp.chunk().await.map_err(|e| format!("ошибка загрузки: {e}"))? {
+                total = total.saturating_add(chunk.len() as u64);
+                if total > max_bytes {
+                    return Err(format!(
+                        "размер загружаемого файла превысил допустимый лимит {max_bytes} байт"
+                    ));
+                }
+                hasher.update(&chunk);
+                file.write_all(&chunk)
+                    .map_err(|e| format!("Не удалось записать {}: {e}", tmp.display()))?;
+            }
+            file.flush()
+                .map_err(|e| format!("Не удалось записать {}: {e}", tmp.display()))?;
+            drop(file);
+
+            if let Some(expected) = expected_sha1 {
+                let actual = hex::encode(hasher.finalize());
+                if !actual.eq_ignore_ascii_case(expected) {
+                    return Err(format!(
+                        "SHA1 не совпал для {url}: ожидалось {expected}, получено {actual}"
+                    ));
+                }
+            }
+            if let Some(expected) = expected_size {
+                if total != expected {
+                    return Err(format!(
+                        "Размер файла не совпал для {url}: ожидалось {expected}, получено {total}"
+                    ));
+                }
+            }
+            fs::rename(&tmp, dest)
+                .map_err(|e| format!("Не удалось переместить {}: {e}", dest.display()))?;
+            Ok(())
+        }
+        .await;
+
+        match attempt_result {
+            Ok(()) => return Ok(true),
+            Err(e) => last_err = e,
+        }
+        if attempt < DOWNLOAD_ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(400 * attempt as u64)).await;
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+    Err(format!("{url}: {last_err}"))
 }
 
 pub async fn fetch_version_manifest(client: &reqwest::Client) -> Result<VersionManifest, String> {
