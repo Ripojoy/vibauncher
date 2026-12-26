@@ -68,6 +68,12 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "Установлена последняя версия.".to_string())?;
 
+        // On Windows the plugin exits the process itself, bypassing
+        // RunEvent::Exit: persist the window and release router mappings first.
+        crate::window_state::persist_from_app(&app);
+        crate::network::cleanup_mappings().await;
+        crate::porthole::stop_all().await;
+
         let chunk_app = app.clone();
         let finish_app = app.clone();
         let mut downloaded: u64 = 0;

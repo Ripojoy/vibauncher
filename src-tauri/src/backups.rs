@@ -510,6 +510,21 @@ fn copy_backup_entry_limited<R: Read, W: Write>(
     Ok(written)
 }
 
+fn rollback_restored(committed: &[(PathBuf, Option<PathBuf>)]) -> bool {
+    let mut ok = true;
+    for (dest, backup) in committed.iter().rev() {
+        if dest.symlink_metadata().is_ok() && fs::remove_file(dest).is_err() {
+            ok = false;
+        }
+        if let Some(backup) = backup {
+            if fs::rename(backup, dest).is_err() {
+                ok = false;
+            }
+        }
+    }
+    ok
+}
+
 pub fn restore_backup(
     data_dir: &Path,
     instance_dir: &Path,
@@ -591,60 +606,143 @@ pub fn restore_backup(
         });
     }
 
+    if items.is_empty() {
+        return Ok(BackupRestoreResult {
+            restored_files: 0,
+            restored_bytes: 0,
+            message: "В бэкапе не было файлов — восстановление не потребовалось.".to_string(),
+        });
+    }
+
     fs::create_dir_all(instance_dir)
         .map_err(|e| format!("Не удалось создать папку сборки {}: {e}", instance_dir.display()))?;
 
-    let mut restored_files = 0u64;
-    let mut restored_bytes = 0u64;
+    // Stage every file first so a failed extraction never leaves the instance
+    // half-overwritten. The staging folder is on the same volume, so commit
+    // uses cheap atomic renames and keeps originals until the very end.
+    let staging = instance_dir.join(format!(
+        ".vibauncher-restore-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    fs::create_dir_all(&staging)
+        .map_err(|e| format!("Не удалось создать временную папку восстановления: {e}"))?;
+
+    let mut staged: Vec<(Vec<String>, u64)> = Vec::with_capacity(items.len());
+    let mut staged_bytes = 0u64;
     for item in &items {
-        let mut entry = archive
-            .by_index(item.index)
-            .map_err(|e| format!("Не удалось прочитать архив: {e}"))?;
-        let mut dest = instance_dir.to_path_buf();
+        let mut entry = match archive.by_index(item.index) {
+            Ok(entry) => entry,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(format!("Не удалось прочитать архив: {e}"));
+            }
+        };
+        let mut dest = staging.clone();
         for part in &item.parts {
             dest.push(part);
         }
         if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("Не удалось создать папку {}: {e}", parent.display()))?;
+            if let Err(e) = fs::create_dir_all(parent) {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(format!("Не удалось создать папку {}: {e}", parent.display()));
+            }
         }
-        let mut out = File::create(&dest)
-            .map_err(|e| format!("Не удалось записать {}: {e}", dest.display()))?;
+        let mut out = match File::create(&dest) {
+            Ok(out) => out,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(format!("Не удалось записать {}: {e}", dest.display()));
+            }
+        };
         let label = item.parts.join("/");
-        let remaining = MAX_BACKUP_TOTAL_BYTES.saturating_sub(restored_bytes);
+        let remaining = MAX_BACKUP_TOTAL_BYTES.saturating_sub(staged_bytes);
         // Enforce caps on the actual streamed bytes, not only declared headers.
         let copy_limit = remaining.min(MAX_BACKUP_ENTRY_BYTES);
         let copied = match copy_backup_entry_limited(&mut entry, &mut out, copy_limit, &label) {
             Ok(copied) => copied,
             Err(err) => {
                 drop(out);
-                let _ = fs::remove_file(&dest);
+                let _ = fs::remove_dir_all(&staging);
                 return Err(err);
             }
         };
+        drop(out);
         if copied != item.size {
-            drop(out);
-            let _ = fs::remove_file(&dest);
+            let _ = fs::remove_dir_all(&staging);
             return Err(format!(
                 "Размер файла «{label}» в бэкапе не совпал с заголовком архива."
             ));
         }
-        out.flush()
-            .map_err(|e| format!("Не удалось записать {}: {e}", dest.display()))?;
-        drop(out);
-        restored_files += 1;
-        restored_bytes = restored_bytes.saturating_add(copied);
+        staged_bytes = staged_bytes.saturating_add(copied);
+        staged.push((item.parts.clone(), copied));
     }
 
-    let message = if restored_files == 0 {
-        "В бэкапе не было файлов — восстановление не потребовалось.".to_string()
-    } else {
-        format!("Восстановлено файлов: {restored_files}.")
-    };
+    let rollback_root = staging.join(".rollback");
+    let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::with_capacity(staged.len());
+    let mut restored_files = 0u64;
+    let mut restored_bytes = 0u64;
+    for (parts, copied) in &staged {
+        let mut staged_file = staging.clone();
+        let mut dest = instance_dir.to_path_buf();
+        for part in parts {
+            staged_file.push(part);
+            dest.push(part);
+        }
+        if let Some(parent) = dest.parent() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                let ok = rollback_restored(&committed);
+                if ok {
+                    let _ = fs::remove_dir_all(&staging);
+                }
+                return Err(format!("Не удалось создать папку {}: {e}", parent.display()));
+            }
+        }
+        let backup = if dest.symlink_metadata().is_ok() {
+            let mut backup_path = rollback_root.clone();
+            for part in parts {
+                backup_path.push(part);
+            }
+            if let Some(parent) = backup_path.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if let Err(e) = fs::rename(&dest, &backup_path) {
+                let ok = rollback_restored(&committed);
+                if ok {
+                    let _ = fs::remove_dir_all(&staging);
+                }
+                return Err(format!(
+                    "Не удалось заменить {}: {e}",
+                    parts.join("/")
+                ));
+            }
+            Some(backup_path)
+        } else {
+            None
+        };
+        if let Err(e) = fs::rename(&staged_file, &dest) {
+            if let Some(backup) = &backup {
+                let _ = fs::rename(backup, &dest);
+            }
+            let ok = rollback_restored(&committed);
+            if ok {
+                let _ = fs::remove_dir_all(&staging);
+            }
+            return Err(format!(
+                "Не удалось восстановить {}: {e}",
+                parts.join("/")
+            ));
+        }
+        committed.push((dest, backup));
+        restored_files += 1;
+        restored_bytes = restored_bytes.saturating_add(*copied);
+    }
+    let _ = fs::remove_dir_all(&staging);
+
     Ok(BackupRestoreResult {
         restored_files,
         restored_bytes,
-        message,
+        message: format!("Восстановлено файлов: {restored_files}."),
     })
 }
 

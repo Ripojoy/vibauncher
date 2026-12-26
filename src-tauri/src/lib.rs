@@ -14,6 +14,7 @@ pub mod modpack;
 pub mod mods;
 pub mod natives;
 pub mod network;
+pub mod porthole;
 pub mod profiles;
 pub mod servers;
 pub mod settings;
@@ -72,6 +73,9 @@ pub struct AppState {
     pub hidden_for_game: AtomicBool,
     /// Last persisted/reported main window geometry (in-memory cache).
     pub window_state: Mutex<Option<window_state::SavedWindowState>>,
+    /// Becomes true after the initial geometry restore; intermediate window
+    /// events during startup are ignored until then.
+    pub window_restored: AtomicBool,
 }
 
 impl Default for AppState {
@@ -86,6 +90,7 @@ impl Default for AppState {
             tray_ready: AtomicBool::new(false),
             hidden_for_game: AtomicBool::new(false),
             window_state: Mutex::new(None),
+            window_restored: AtomicBool::new(false),
         }
     }
 }
@@ -156,12 +161,7 @@ fn default_game_dir(app: &AppHandle) -> PathBuf {
             }
         }
     }
-    // 3. Development checkout: reuse the already-downloaded D:\project\game.
-    let dev_game = PathBuf::from(r"D:\project\game");
-    if dev_game.is_dir() {
-        return dev_game;
-    }
-    // 4. Installed app: keep game files in the per-user application data folder.
+    // 3. Installed app: keep game files in the per-user application data folder.
     data_dir(app)
         .map(|d| d.join("game"))
         .unwrap_or_else(|_| {
@@ -283,8 +283,15 @@ fn get_default_game_dir(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-fn find_java(app: AppHandle, required_major: Option<u32>) -> JavaSearchResult {
-    find_java_for_app(&app, required_major)
+async fn find_java(app: AppHandle, required_major: Option<u32>) -> JavaSearchResult {
+    tokio::task::spawn_blocking(move || find_java_for_app(&app, required_major))
+        .await
+        .unwrap_or_else(|e| {
+            java_failure(
+                required_major,
+                format!("Не удалось выполнить поиск Java: {e}"),
+            )
+        })
 }
 
 #[tauri::command]
@@ -708,13 +715,15 @@ fn set_active_profile(app: AppHandle, id: String) -> Result<ProfilesFile, String
 }
 
 #[tauri::command]
-fn duplicate_profile(
+async fn duplicate_profile(
     app: AppHandle,
     id: String,
 ) -> Result<profiles::DuplicateProfileResult, String> {
     let dir = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    profiles::duplicate_profile(&dir, &game_dir, &id)
+    tokio::task::spawn_blocking(move || profiles::duplicate_profile(&dir, &game_dir, &id))
+        .await
+        .map_err(|e| format!("Не удалось скопировать сборку: {e}"))?
 }
 
 fn resolve_profile(app: &AppHandle, profile_id: Option<&str>) -> Profile {
@@ -933,7 +942,7 @@ async fn check_content_updates(
 }
 
 #[tauri::command]
-fn import_local_content(
+async fn import_local_content(
     app: AppHandle,
     kind: String,
     profile_id: Option<String>,
@@ -942,7 +951,9 @@ fn import_local_content(
     let game_dir = default_game_dir(&app);
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
-    content::import_local_files(&instance_dir, &kind, &paths)
+    tokio::task::spawn_blocking(move || content::import_local_files(&instance_dir, &kind, &paths))
+        .await
+        .map_err(|e| format!("Не удалось импортировать файлы: {e}"))?
 }
 
 #[tauri::command]
@@ -1040,43 +1051,55 @@ async fn ping_server(ip: String) -> Result<servers::ServerStatus, String> {
 }
 
 #[tauri::command]
-fn list_worlds(
+async fn list_worlds(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Vec<worlds::WorldEntry>, String> {
     let dir = servers_dir_for(&app, profile_id.as_deref());
-    Ok(worlds::list_worlds(&dir))
+    tokio::task::spawn_blocking(move || worlds::list_worlds(&dir))
+        .await
+        .map_err(|e| format!("Не удалось получить список миров: {e}"))
 }
 
 #[tauri::command]
-fn delete_world(
+async fn delete_world(
     app: AppHandle,
     profile_id: Option<String>,
     folder: String,
 ) -> Result<Vec<worlds::WorldEntry>, String> {
     let dir = servers_dir_for(&app, profile_id.as_deref());
-    worlds::delete_world(&dir, &folder)?;
-    Ok(worlds::list_worlds(&dir))
+    tokio::task::spawn_blocking(move || {
+        worlds::delete_world(&dir, &folder)?;
+        Ok(worlds::list_worlds(&dir))
+    })
+    .await
+    .map_err(|e| format!("Не удалось удалить мир: {e}"))?
 }
 
 #[tauri::command]
-fn list_screenshots(
+async fn list_screenshots(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Vec<worlds::ScreenshotEntry>, String> {
     let dir = servers_dir_for(&app, profile_id.as_deref());
-    Ok(worlds::list_screenshots(&dir))
+    tokio::task::spawn_blocking(move || worlds::list_screenshots(&dir))
+        .await
+        .map_err(|e| format!("Не удалось получить список скриншотов: {e}"))
 }
 
 #[tauri::command]
-fn delete_screenshot(
+async fn delete_screenshot(
     app: AppHandle,
     profile_id: Option<String>,
     name: String,
 ) -> Result<Vec<worlds::ScreenshotEntry>, String> {
     let dir = servers_dir_for(&app, profile_id.as_deref());
-    worlds::delete_screenshot(&dir, &name)?;
-    Ok(worlds::list_screenshots(&dir))
+    tokio::task::spawn_blocking(move || {
+        worlds::delete_screenshot(&dir, &name)?;
+        Ok(worlds::list_screenshots(&dir))
+    })
+    .await
+    .map_err(|e| format!("Не удалось удалить скриншот: {e}"))?
 }
 
 #[tauri::command]
@@ -2179,9 +2202,9 @@ async fn play_game(
                     }
                 }
             }
-            // The world is closed with the game, so the UPnP port mapping is no longer needed.
+            // The world is closed with the game, so UPnP and Porthole are no longer needed.
             tauri::async_runtime::spawn(async {
-                network::cleanup_mappings().await;
+                tokio::join!(network::cleanup_mappings(), porthole::stop_all());
             });
             let _ = app_for_exit.emit("game:exit", exit.clone());
             // Crashes always bring the logs window to the front.
@@ -2244,7 +2267,7 @@ fn remove_launch_session(app: AppHandle, id: u64) -> Result<stats::PlayStats, St
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn list_crashes(
+async fn list_crashes(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Vec<crashes::CrashEntry>, String> {
@@ -2253,11 +2276,15 @@ fn list_crashes(
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let sessions = stats::sessions(&data);
-    Ok(crashes::list_crashes(&instance_dir, &sessions, &profile.id))
+    tokio::task::spawn_blocking(move || {
+        crashes::list_crashes(&instance_dir, &sessions, &profile.id)
+    })
+    .await
+    .map_err(|e| format!("Не удалось получить список крашей: {e}"))
 }
 
 #[tauri::command]
-fn read_crash_text(
+async fn read_crash_text(
     app: AppHandle,
     profile_id: Option<String>,
     source: String,
@@ -2268,11 +2295,15 @@ fn read_crash_text(
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let sessions = stats::sessions(&data);
-    crashes::read_crash_text(&instance_dir, &source, &name, &sessions)
+    tokio::task::spawn_blocking(move || {
+        crashes::read_crash_text(&instance_dir, &source, &name, &sessions)
+    })
+    .await
+    .map_err(|e| format!("Не удалось прочитать краш-репорт: {e}"))?
 }
 
 #[tauri::command]
-fn delete_crash(
+async fn delete_crash(
     app: AppHandle,
     profile_id: Option<String>,
     source: String,
@@ -2282,9 +2313,13 @@ fn delete_crash(
     let game_dir = default_game_dir(&app);
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
-    crashes::delete_crash(&instance_dir, &source, &name)?;
-    let sessions = stats::sessions(&data);
-    Ok(crashes::list_crashes(&instance_dir, &sessions, &profile.id))
+    tokio::task::spawn_blocking(move || {
+        crashes::delete_crash(&instance_dir, &source, &name)?;
+        let sessions = stats::sessions(&data);
+        Ok(crashes::list_crashes(&instance_dir, &sessions, &profile.id))
+    })
+    .await
+    .map_err(|e| format!("Не удалось удалить краш-репорт: {e}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -2292,14 +2327,16 @@ fn delete_crash(
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn get_storage_report(
+async fn get_storage_report(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<maintenance::StorageReport, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
     let profile = resolve_profile(&app, profile_id.as_deref());
-    Ok(maintenance::storage_report(&data, &game_dir, &profile))
+    tokio::task::spawn_blocking(move || maintenance::storage_report(&data, &game_dir, &profile))
+        .await
+        .map_err(|e| format!("Не удалось рассчитать размеры папок: {e}"))
 }
 
 #[tauri::command]
@@ -2390,8 +2427,10 @@ async fn check_profile_compat(
 }
 
 #[tauri::command]
-fn get_system_specs() -> modpack::SystemSpecs {
-    modpack::detect_system_specs()
+async fn get_system_specs() -> Result<modpack::SystemSpecs, String> {
+    tokio::task::spawn_blocking(modpack::detect_system_specs)
+        .await
+        .map_err(|e| format!("Не удалось определить характеристики компьютера: {e}"))
 }
 
 #[tauri::command]
@@ -2447,24 +2486,28 @@ async fn install_missing_mod(
 }
 
 #[tauri::command]
-fn audit_modpack_optimizations(
+async fn audit_modpack_optimizations(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<modpack::OptimizationAudit, String> {
     let game_dir = default_game_dir(&app);
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
-    let specs = modpack::detect_system_specs();
-    modpack::audit_optimizations(
-        &instance_dir,
-        &profile.id,
-        &profile.loader,
-        &profile.game_version,
-        &specs.tier,
-        Some(specs.total_ram_mb),
-        Some(specs.cpu_cores),
-        Some(specs.gpu_discrete),
-    )
+    tokio::task::spawn_blocking(move || {
+        let specs = modpack::detect_system_specs();
+        modpack::audit_optimizations(
+            &instance_dir,
+            &profile.id,
+            &profile.loader,
+            &profile.game_version,
+            &specs.tier,
+            Some(specs.total_ram_mb),
+            Some(specs.cpu_cores),
+            Some(specs.gpu_discrete),
+        )
+    })
+    .await
+    .map_err(|e| format!("Не удалось проверить оптимизации: {e}"))?
 }
 
 #[tauri::command]
@@ -2499,7 +2542,7 @@ async fn install_ready_modpack(
 
 /// Latest diagnosis for the logs window (used right after a crash/failed launch).
 #[tauri::command]
-fn latest_crash_diagnosis(
+async fn latest_crash_diagnosis(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Option<crashes::CrashEntry>, String> {
@@ -2507,9 +2550,13 @@ fn latest_crash_diagnosis(
     let game_dir = default_game_dir(&app);
     let profile = resolve_profile(&app, profile_id.as_deref());
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
-    let sessions = stats::sessions(&data);
-    let mut entries = crashes::list_crashes(&instance_dir, &sessions, &profile.id);
-    Ok(entries.drain(..).next())
+    tokio::task::spawn_blocking(move || {
+        let sessions = stats::sessions(&data);
+        let mut entries = crashes::list_crashes(&instance_dir, &sessions, &profile.id);
+        Ok(entries.drain(..).next())
+    })
+    .await
+    .map_err(|e| format!("Не удалось получить диагностику краша: {e}"))?
 }
 
 #[tauri::command]
@@ -2577,13 +2624,15 @@ fn system_total_memory_bytes() -> Result<u64, String> {
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-fn list_backups(
+async fn list_backups(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Vec<backups::BackupEntry>, String> {
     let data = data_dir(&app)?;
     let profile = resolve_profile(&app, profile_id.as_deref());
-    backups::list_backups(&data, &profile.id)
+    tokio::task::spawn_blocking(move || backups::list_backups(&data, &profile.id))
+        .await
+        .map_err(|e| format!("Не удалось получить список резервных копий: {e}"))?
 }
 
 #[tauri::command]
@@ -2623,14 +2672,16 @@ async fn restore_backup(
 }
 
 #[tauri::command]
-fn delete_backup(
+async fn delete_backup(
     app: AppHandle,
     profile_id: Option<String>,
     name: String,
 ) -> Result<Vec<backups::BackupEntry>, String> {
     let data = data_dir(&app)?;
     let profile = resolve_profile(&app, profile_id.as_deref());
-    backups::delete_backup(&data, &profile.id, &name)
+    tokio::task::spawn_blocking(move || backups::delete_backup(&data, &profile.id, &name))
+        .await
+        .map_err(|e| format!("Не удалось удалить резервную копию: {e}"))?
 }
 
 #[tauri::command]
@@ -2659,6 +2710,9 @@ fn show_main_window(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .manage(AppState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -2685,6 +2739,7 @@ pub fn run() {
                     }
                     "tray_quit" => {
                         app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
+                        window_state::persist_from_app(app);
                         app.exit(0);
                     }
                     _ => {}
@@ -2733,7 +2788,7 @@ pub fn run() {
                         let _ = window.hide();
                     }
                 }
-                WindowEvent::Resized(_) | WindowEvent::Moved(_) | WindowEvent::Destroyed => {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                     window_state::persist(window, window.state::<AppState>().inner());
                 }
                 _ => {}
@@ -2820,15 +2875,29 @@ pub fn run() {
             network::open_lan_port,
             network::close_lan_port,
             network::close_all_lan_ports,
+            porthole::porthole_status,
+            porthole::porthole_start_host,
+            porthole::porthole_stop_host,
+            porthole::porthole_join,
+            porthole::porthole_stop_join,
             updater::check_for_update,
             updater::install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            tauri::RunEvent::ExitRequested { .. } => {
                 window_state::persist_from_app(app);
-                tauri::async_runtime::block_on(network::cleanup_mappings());
             }
+            tauri::RunEvent::Exit => {
+                window_state::persist_from_app(app);
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(Duration::from_secs(3), async {
+                        tokio::join!(network::cleanup_mappings(), porthole::stop_all());
+                    })
+                    .await;
+                });
+            }
+            _ => {}
         });
 }

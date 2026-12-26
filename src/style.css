@@ -5174,6 +5174,70 @@ html[data-sidebar='compact'] .sidebar-hidden .builds-panel-item {
   margin-top: 12px;
 }
 
+.network-porthole {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.network-porthole-intro {
+  margin: 0;
+}
+
+.network-porthole-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 38%, transparent);
+}
+
+.network-porthole-form {
+  margin-top: 0;
+}
+
+.network-invite-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.network-invite-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 5px 10px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--md-surface-lowest) 66%, var(--md-surface-container));
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 45%, transparent);
+  word-break: break-all;
+  user-select: all;
+}
+
+.network-porthole-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.network-porthole-code-input {
+  flex: 1 1 240px;
+  min-width: 180px;
+  max-width: 320px;
+}
+
+.network-porthole-wait {
+  margin-top: 0;
+}
+
+.network-porthole-source {
+  opacity: 0.8;
+}
+
 /* --- Servers tab --- */
 
 .server-list {

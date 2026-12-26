@@ -7015,6 +7015,288 @@ const networkViewState = {
   notifiedPort: null,
 };
 
+const portholeState = {
+  status: null,
+  sig: '',
+  loaded: false,
+  loading: false,
+  busy: '',
+  error: '',
+  hostPort: '',
+  joinCode: '',
+};
+
+async function refreshPortholeStatus() {
+  if (portholeState.loading) return;
+  portholeState.loading = true;
+  try {
+    const res = await invoke('porthole_status');
+    const sig = JSON.stringify(res || null);
+    const changed = sig !== portholeState.sig;
+    portholeState.status = res || null;
+    portholeState.sig = sig;
+    portholeState.loaded = true;
+    if (changed && currentView === 'network' && !portholeState.busy) renderNetworkView();
+  } catch (err) {
+    if (!portholeState.loaded) {
+      portholeState.error = errorText(err);
+      portholeState.loaded = true;
+      if (currentView === 'network' && !portholeState.busy) renderNetworkView();
+    }
+  } finally {
+    portholeState.loading = false;
+  }
+}
+
+setInterval(() => {
+  if (currentView === 'network') refreshPortholeStatus();
+}, 4000);
+
+async function runPortholeAction(kind, action, okMessage) {
+  if (portholeState.busy) return;
+  portholeState.busy = kind;
+  portholeState.error = '';
+  renderNetworkView();
+  try {
+    await action();
+    portholeState.sig = '';
+    toast(okMessage, 'success');
+    await refreshPortholeStatus();
+  } catch (err) {
+    portholeState.error = errorText(err);
+  } finally {
+    portholeState.busy = '';
+    portholeState.sig = '';
+    if (currentView === 'network') renderNetworkView();
+  }
+}
+
+function buildPortholeBlock(ui) {
+  const box = document.createElement('div');
+  box.className = 'card network-porthole';
+
+  const title = document.createElement('div');
+  title.className = 'network-status-title';
+  title.textContent = '📡 Porthole — друг по интернету без настройки роутера';
+  box.appendChild(title);
+
+  const intro = document.createElement('p');
+  intro.className = 'muted small network-porthole-intro';
+  intro.textContent =
+    'Porthole (© SeStudio, GPL-3.0-or-later) создаёт защищённый туннель между вами и другом. Анонимный код приглашения временный и работает, пока у вас открыт доступ. При первом запуске лаунчер скачает Porthole с GitHub (~44 МБ) и проверит SHA-256.';
+  box.appendChild(intro);
+
+  const sourceRow = document.createElement('div');
+  sourceRow.className = 'network-porthole-actions';
+  const source = document.createElement('button');
+  source.type = 'button';
+  source.className = 'link-btn small';
+  source.textContent = 'Открыть Porthole на GitHub';
+  source.addEventListener('click', () => openExternal('https://github.com/SeStudio/porthole'));
+  sourceRow.appendChild(source);
+  const status = portholeState.status;
+  if (status && status.installed && status.version) {
+    const ver = document.createElement('span');
+    ver.className = 'muted small';
+    ver.textContent = `Porthole ${status.version} установлен`;
+    sourceRow.appendChild(ver);
+  }
+  box.appendChild(sourceRow);
+
+  if (!portholeState.loaded) {
+    const wait = document.createElement('div');
+    wait.className = 'notice info small network-porthole-wait';
+    wait.textContent = 'Проверка установленного Porthole…';
+    box.appendChild(wait);
+    refreshPortholeStatus();
+  }
+  if (portholeState.error) {
+    const err = document.createElement('div');
+    err.className = 'notice error build-extra-error network-data-error';
+    err.textContent = portholeState.error;
+    box.appendChild(err);
+  }
+
+  const busy = portholeState.busy;
+  const host = status && status.host;
+  const join = status && status.join;
+
+  const hostSec = document.createElement('div');
+  hostSec.className = 'network-porthole-section';
+  const hostTitle = document.createElement('div');
+  hostTitle.className = 'field-label';
+  hostTitle.textContent = 'Пригласить друга';
+  hostSec.appendChild(hostTitle);
+
+  if (host) {
+    const codeRow = document.createElement('div');
+    codeRow.className = 'network-invite-row';
+    const code = document.createElement('code');
+    code.className = 'network-invite-code';
+    code.textContent = host.code;
+    codeRow.appendChild(code);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btn small tonal';
+    copy.textContent = '📋 Копировать код';
+    copy.disabled = !!busy;
+    copy.addEventListener('click', () => {
+      copyToClipboard(host.code, 'Код приглашения скопирован.');
+    });
+    codeRow.appendChild(copy);
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.className = 'btn small ghost-danger';
+    stop.textContent = busy === 'stop-host' ? 'Закрываю…' : 'Закрыть доступ';
+    stop.disabled = !!busy;
+    stop.addEventListener('click', () => {
+      runPortholeAction('stop-host', () => invoke('porthole_stop_host'), 'Доступ Porthole закрыт.');
+    });
+    codeRow.appendChild(stop);
+    hostSec.appendChild(codeRow);
+    const sub = document.createElement('div');
+    sub.className = 'muted small';
+    sub.textContent = `TCP-порт ${host.port} на вашем компьютере. Друг вводит код ниже в разделе «Сетевая игра» или в Porthole.`;
+    hostSec.appendChild(sub);
+  } else {
+    const row = document.createElement('div');
+    row.className = 'network-form network-porthole-form';
+    const field = document.createElement('label');
+    field.className = 'field network-port-field';
+    const label = document.createElement('span');
+    label.className = 'field-label';
+    label.textContent = 'Порт мира (TCP)';
+    field.appendChild(label);
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'input';
+    input.min = '1024';
+    input.max = '65535';
+    input.placeholder = '25565';
+    input.value = portholeState.hostPort || ui.port || '';
+    input.disabled = !!busy;
+    input.addEventListener('input', () => {
+      portholeState.hostPort = input.value;
+    });
+    field.appendChild(input);
+    row.appendChild(field);
+    const start = document.createElement('button');
+    start.type = 'button';
+    start.className = 'btn small primary';
+    start.textContent = busy === 'host' ? 'Создаю код…' : '🔗 Создать код приглашения';
+    start.disabled = !!busy || !portholeState.loaded;
+    start.addEventListener('click', () => {
+      const port = Number(portholeState.hostPort || ui.port);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        portholeState.error =
+          'Укажите порт от 1024 до 65535 (например, 25565 или порт из лога Minecraft).';
+        renderNetworkView();
+        return;
+      }
+      runPortholeAction(
+        'host',
+        () => invoke('porthole_start_host', { port }),
+        `Код приглашения готов (порт ${port}).`
+      );
+    });
+    row.appendChild(start);
+    hostSec.appendChild(row);
+    const sub = document.createElement('div');
+    sub.className = 'muted small';
+    sub.textContent =
+      'Порт можно взять из строки выше (кнопка «Определить порт»). При первом запуске Porthole скачается автоматически.';
+    hostSec.appendChild(sub);
+  }
+  box.appendChild(hostSec);
+
+  const joinSec = document.createElement('div');
+  joinSec.className = 'network-porthole-section';
+  const joinTitle = document.createElement('div');
+  joinTitle.className = 'field-label';
+  joinTitle.textContent = 'Подключиться к другу';
+  joinSec.appendChild(joinTitle);
+
+  if (join) {
+    const addrRow = document.createElement('div');
+    addrRow.className = 'network-invite-row';
+    const addr = document.createElement('code');
+    addr.className = 'network-invite-code';
+    addr.textContent = join.localAddress;
+    addrRow.appendChild(addr);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btn small tonal';
+    copy.textContent = '📋 Копировать адрес';
+    copy.disabled = !!busy;
+    copy.addEventListener('click', () => {
+      copyToClipboard(join.localAddress, 'Адрес для Minecraft скопирован.');
+    });
+    addrRow.appendChild(copy);
+    const stop = document.createElement('button');
+    stop.type = 'button';
+    stop.className = 'btn small ghost-danger';
+    stop.textContent = busy === 'stop-join' ? 'Отключаюсь…' : 'Отключиться';
+    stop.disabled = !!busy;
+    stop.addEventListener('click', () => {
+      runPortholeAction('stop-join', () => invoke('porthole_stop_join'), 'Подключение Porthole закрыто.');
+    });
+    addrRow.appendChild(stop);
+    joinSec.appendChild(addrRow);
+    const sub = document.createElement('div');
+    sub.className = 'muted small';
+    sub.textContent = `Код ${join.code}. В Minecraft: «Сетевая игра» → «Добавить сервер» → адрес выше.`;
+    joinSec.appendChild(sub);
+  } else {
+    const row = document.createElement('div');
+    row.className = 'network-form network-porthole-form';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'input network-porthole-code-input';
+    input.placeholder = 'Код приглашения друга';
+    input.autocomplete = 'off';
+    input.value = portholeState.joinCode;
+    input.disabled = !!busy;
+    input.addEventListener('input', () => {
+      portholeState.joinCode = input.value;
+    });
+    row.appendChild(input);
+    const connect = document.createElement('button');
+    connect.type = 'button';
+    connect.className = 'btn small primary';
+    connect.textContent = busy === 'join' ? 'Подключаюсь…' : '🔌 Подключиться';
+    connect.disabled = !!busy || !portholeState.loaded;
+    connect.addEventListener('click', () => {
+      const code = portholeState.joinCode.trim();
+      if (code.length < 4 || code.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9-]*$/.test(code)) {
+        portholeState.error =
+          'Некорректный код приглашения. Скопируйте код у друга целиком.';
+        renderNetworkView();
+        return;
+      }
+      runPortholeAction(
+        'join',
+        () => invoke('porthole_join', { code }),
+        'Подключение установлено — адрес для Minecraft готов.'
+      );
+    });
+    row.appendChild(connect);
+    joinSec.appendChild(row);
+    const sub = document.createElement('div');
+    sub.className = 'muted small';
+    sub.textContent =
+      'Попросите друга создать код в его лаунчере («Сетевая игра» → «Пригласить друга») и вставьте код сюда.';
+    joinSec.appendChild(sub);
+  }
+  box.appendChild(joinSec);
+
+  const note = document.createElement('div');
+  note.className = 'muted small network-porthole-source';
+  note.textContent =
+    'Анонимный режим Porthole не требует Steam-аккаунта. Туннель закрывается автоматически при выходе из игры или лаунчера.';
+  box.appendChild(note);
+  return box;
+}
+
 function networkSelectedProfile() {
   const list = profilesState.profiles || [];
   if (networkViewState.profileId) {
@@ -7410,6 +7692,8 @@ function renderNetworkView() {
   });
   form.appendChild(openBtn);
   frag.appendChild(form);
+
+  frag.appendChild(buildPortholeBlock(ui));
 
   const help = document.createElement('div');
   help.className = 'notice info network-help';

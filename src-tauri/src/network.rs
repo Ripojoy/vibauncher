@@ -320,18 +320,19 @@ pub async fn open_lan_port(port: u16) -> Result<OpenedPort, String> {
 }
 
 /// Removes all active UPnP mappings. Returns combined error text, if any.
+/// Ports stay tracked until the router confirms removal, so a failed close can
+/// be retried instead of silently forgetting the rule.
 async fn close_all_mappings() -> Result<(), String> {
     let ports: Vec<u16> = {
-        let mut guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        let ports: Vec<u16> = guard.keys().copied().collect();
-        guard.clear();
-        ports
+        let guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.keys().copied().collect()
     };
     if ports.is_empty() {
         return Ok(());
     }
 
     let gateway = find_gateway().await?;
+    let mut removed: Vec<u16> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     for port in ports {
         match tokio::time::timeout(
@@ -340,9 +341,15 @@ async fn close_all_mappings() -> Result<(), String> {
         )
         .await
         {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => removed.push(port),
             Ok(Err(_)) => errors.push(format!("порт {port}: роутер не снял правило")),
             Err(_) => errors.push(format!("порт {port}: роутер не ответил")),
+        }
+    }
+    if !removed.is_empty() {
+        let mut guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        for port in removed {
+            guard.remove(&port);
         }
     }
     if errors.is_empty() {
@@ -359,8 +366,8 @@ async fn close_all_mappings() -> Result<(), String> {
 pub async fn close_lan_port(port: u16) -> Result<(), String> {
     validate_port(port)?;
     let had_mapping = {
-        let mut guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(&port).is_some()
+        let guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        guard.contains_key(&port)
     };
     if !had_mapping {
         return Ok(());
@@ -372,7 +379,11 @@ pub async fn close_lan_port(port: u16) -> Result<(), String> {
     )
     .await
     {
-        Ok(Ok(())) => Ok(()),
+        Ok(Ok(())) => {
+            let mut guard = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&port);
+            Ok(())
+        }
         Ok(Err(_)) => Err(format!(
             "Роутер не снял правило для порта {port} — оно истечёт автоматически через час. Можно также удалить его в настройках роутера."
         )),
@@ -432,16 +443,23 @@ fn parse_lan_port(text: &str) -> Option<u16> {
 }
 
 #[tauri::command]
-pub fn detect_lan_port(app: AppHandle, profile_id: Option<String>) -> Result<Option<u16>, String> {
+pub async fn detect_lan_port(
+    app: AppHandle,
+    profile_id: Option<String>,
+) -> Result<Option<u16>, String> {
     let profile = crate::resolve_profile(&app, profile_id.as_deref());
     let game_dir = crate::default_game_dir(&app);
     let instance_dir = crate::profiles::instance_dir(&game_dir, &profile);
     let log_path = instance_dir.join("logs").join("latest.log");
-    if !log_path.is_file() {
-        return Ok(None);
-    }
-    let text = tail_text(&log_path, LOG_TAIL_BYTES).unwrap_or_default();
-    Ok(parse_lan_port(&text))
+    tokio::task::spawn_blocking(move || {
+        if !log_path.is_file() {
+            return Ok(None);
+        }
+        let text = tail_text(&log_path, LOG_TAIL_BYTES).unwrap_or_default();
+        Ok(parse_lan_port(&text))
+    })
+    .await
+    .map_err(|e| format!("Не удалось проверить лог Minecraft: {e}"))?
 }
 
 #[cfg(test)]

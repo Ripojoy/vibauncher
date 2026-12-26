@@ -164,21 +164,39 @@ pub fn save_accounts(data_dir: &Path, file: &AccountsFile) -> Result<(), String>
     let json = serde_json::to_string_pretty(file)
         .map_err(|e| format!("Ошибка сериализации аккаунтов: {e}"))?;
     let path = accounts_path(data_dir);
+    // Keep the previous file recoverable in case a bad save or a corrupted
+    // file would otherwise wipe the account list.
+    if path.is_file() {
+        let _ = fs::copy(&path, path.with_extension("json.bak"));
+    }
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| format!("Не удалось сохранить аккаунты: {e}"))?;
     fs::rename(&tmp, &path).map_err(|e| format!("Не удалось сохранить аккаунты: {e}"))?;
     Ok(())
 }
 
+fn preserve_corrupt_accounts(path: &Path) {
+    let backup = path.with_extension(format!("json.corrupt-{}", auth::now_ms()));
+    if fs::rename(path, &backup).is_err() {
+        let _ = fs::copy(path, &backup);
+    }
+}
+
 /// Loads the accounts file, migrating existing single-provider sessions on first run.
 pub fn load_accounts(data_dir: &Path) -> AccountsFile {
-    let exists = accounts_path(data_dir).is_file();
-    let parsed = fs::read_to_string(accounts_path(data_dir))
+    let path = accounts_path(data_dir);
+    let exists = path.is_file();
+    let parsed = fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str::<AccountsFile>(&raw).ok());
     let mut file = match parsed {
         Some(file) => file,
-        None => bootstrap(data_dir),
+        None => {
+            if exists {
+                preserve_corrupt_accounts(&path);
+            }
+            bootstrap(data_dir)
+        }
     };
     // Deduplicate and repair entries coming from a hand-edited/broken file.
     let mut seen = std::collections::HashSet::new();
@@ -193,7 +211,7 @@ pub fn load_accounts(data_dir: &Path) -> AccountsFile {
     if !file.accounts.iter().any(|a| a.id == file.active_id) {
         file.active_id.clear();
     }
-    if !exists && !file.accounts.is_empty() {
+    if !path.is_file() && !file.accounts.is_empty() {
         let _ = save_accounts(data_dir, &file);
     }
     file
@@ -213,10 +231,15 @@ fn remember(data_dir: &Path, entry: Option<AccountEntry>) -> Result<(), String> 
         return Ok(());
     };
     let mut file = load_accounts(data_dir);
-    // The freshly signed-in account becomes the only live session file.
-    write_active_files(data_dir, &entry)?;
-    upsert(&mut file, entry);
-    save_accounts(data_dir, &file)
+    let previous = file.clone();
+    upsert(&mut file, entry.clone());
+    save_accounts(data_dir, &file)?;
+    if let Err(err) = write_active_files(data_dir, &entry) {
+        // The live session did not switch; keep the saved list in sync with it.
+        let _ = save_accounts(data_dir, &previous);
+        return Err(err);
+    }
+    Ok(())
 }
 
 pub fn remember_ms(data_dir: &Path, stored: &StoredAuth) -> Result<(), String> {
@@ -489,6 +512,48 @@ mod tests {
         set_active_id(&dir, &offline.id).unwrap();
         assert!(auth::offline_auth_file_path(&dir).is_file());
         assert!(summaries(&dir).iter().any(|a| a.active && a.id == offline.id));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_accounts_file_is_preserved_before_bootstrap() {
+        let dir = temp_dir("corrupt");
+        let path = accounts_path(&dir);
+        fs::write(&path, "{ not json").unwrap();
+        let loaded = load_accounts(&dir);
+        assert!(loaded.accounts.is_empty());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("accounts.json.corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            fs::read_to_string(dir.join(&backups[0])).unwrap(),
+            "{ not json"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_live_file_write_rolls_back_account_list() {
+        let dir = temp_dir("rollback");
+        auth::save_offline_auth(&dir, "Steve", "uuid-offline").unwrap();
+        remember_offline(&dir, "Steve", "uuid-offline").unwrap();
+        let before = fs::read_to_string(accounts_path(&dir)).unwrap();
+        let broken = AccountEntry {
+            id: "microsoft:broken".to_string(),
+            provider: PROVIDER_MICROSOFT.to_string(),
+            username: "Broken".to_string(),
+            uuid: "uuid-broken".to_string(),
+            saved_at: None,
+            ms: None,
+            ely: None,
+            offline: None,
+        };
+        assert!(remember(&dir, Some(broken)).is_err());
+        assert_eq!(fs::read_to_string(accounts_path(&dir)).unwrap(), before);
         let _ = fs::remove_dir_all(&dir);
     }
 }
