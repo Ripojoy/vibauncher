@@ -21,6 +21,10 @@
     backgroundPreset: 'none',
     backgroundDim: 18,
     backgroundBlur: 0,
+    autoBackupBeforeLaunch: false,
+    autoBackupScope: 'light',
+    backupKeep: 5,
+    compatCheckBeforeLaunch: false,
     gameDir: '',
   });
 
@@ -31,8 +35,8 @@
 
   const FONT_STACKS = Object.freeze({
     system: '"Segoe UI", "SF Pro Text", Roboto, "Helvetica Neue", Arial, sans-serif',
-    nothing: '"Ndot55", "Ndot 55", "Segoe UI", sans-serif',
-    nothing57: '"Ndot57", "Ndot 57", "Segoe UI", sans-serif',
+    nothing: '"Ndot55", "Ndot 55", "Viba Handjet", "Viba Press Start", "Segoe UI", sans-serif',
+    nothing57: '"Ndot57", "Ndot 57", "Viba Handjet", "Viba Press Start", "Segoe UI", sans-serif',
     rubik: '"Viba Rubik", "Segoe UI", sans-serif',
     jetbrains: '"Viba JetBrains Mono", "Cascadia Mono", Consolas, monospace',
     pixel: '"Viba Press Start", "Segoe UI", monospace',
@@ -84,6 +88,13 @@
     s.backgroundPreset = BACKGROUND_PRESETS.includes(preset) ? preset : 'none';
     s.backgroundDim = clamp(Math.round(Number(s.backgroundDim) || 0), 0, 80);
     s.backgroundBlur = clamp(Math.round(Number(s.backgroundBlur) || 0), 0, 24);
+    s.autoBackupBeforeLaunch = !!s.autoBackupBeforeLaunch;
+    s.compatCheckBeforeLaunch = !!s.compatCheckBeforeLaunch;
+    const autoScope = String(s.autoBackupScope || 'light').trim().toLowerCase();
+    s.autoBackupScope = autoScope === 'full' ? 'full' : 'light';
+    let keep = Number(s.backupKeep);
+    if (!Number.isFinite(keep)) keep = DEFAULTS.backupKeep;
+    s.backupKeep = clamp(Math.round(keep), 1, 20);
     s.gameDir = typeof s.gameDir === 'string' ? s.gameDir.trim() : '';
     let radius = Number(s.cornerRadius);
     if (!Number.isFinite(radius)) radius = DEFAULTS.cornerRadius;

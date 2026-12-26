@@ -4,7 +4,7 @@
 
 ## Что это
 
-Vibauncher — лаунчер Minecraft Java Edition на **Rust + Tauri v2** (Windows, WebView2). Фронтенд — ванильный HTML/CSS/JS в `src/`, бэкенд — Rust в `src-tauri/`. Интерфейс минималистичный, с боковой навигацией «Сборки / Контент / Статистика / Настройки» (стартовая вкладка — «Сборки») и Material You темами. Версия приложения — `0.8.0` (в UI подтягивается динамически через `getVersion()` Tauri).
+Vibauncher — лаунчер Minecraft Java Edition на **Rust + Tauri v2** (Windows, WebView2). Фронтенд — ванильный HTML/CSS/JS в `src/`, бэкенд — Rust в `src-tauri/`. Интерфейс минималистичный, с боковой навигацией «Сборки / Контент / Статистика / Настройки» (стартовая вкладка — «Сборки») и Material You темами. Версия приложения — `0.9.0` (в UI подтягивается динамически через `getVersion()` Tauri).
 
 ## Возможности
 
@@ -27,7 +27,8 @@ Vibauncher — лаунчер Minecraft Java Edition на **Rust + Tauri v2** (W
 - **Окно логов**: отдельное окно (`logs.html`) с живым потоком, историей (до 8000 строк), фильтром, копированием и очисткой; использует общий шрифт и палитру темы. При краше/ошибке запуска открывается всегда.
 - **Настройки**: `theme` (`system`/`light`/`dark`/`nothing`), `fontFamily` (`system`/`nothing`/`nothing57`/`rubik`/`jetbrains`/`pixel`/`doto`/`serif`/`mono`), `showLogsOnLaunch`, `showSnapshots` (по умолчанию `false`), `elybySkins` (по умолчанию `true`), `closeToTray` (по умолчанию `true`), `gameDir` (своя папка игры, по умолчанию пусто; выбор в карточке «Система» через `pick_game_folder` и сброс), `accent`, `highContrast`, `cornerRadius` (0..=28), `fontScale` (0.85..1.25), `compactDensity`, `animations`, `backgroundStyle`, `compactSidebar` (переключается также кнопкой сворачивания в сайдбаре), `backgroundPreset` (`none`/`aurora`/`sunset`/`ocean`/`forest`/`midnight`/`custom`, по умолчанию `none`), `backgroundDim` (0..=80, по умолчанию 18), `backgroundBlur` (0..=24, по умолчанию 0), `onboarded` (по умолчанию `false`). Хранятся в `app_data_dir()/settings.json` (атомарная запись), старые файлы без новых полей получают значения по умолчанию; пресет и диапазоны нормализуются и в `settings.rs`, и в `theme.js`. Тема **Nothing** — чёрно-белая палитра со встроенным шрифтом Ndot 55.
 - **Шрифты**: в `src/fonts/` — Ndot 55, Ndot 57, Rubik, JetBrains Mono, Press Start 2P, Doto. Базовый шрифт увеличен и утяжелён; градиентные фоны строятся на `vmax` и адаптируются к любому размеру окна.
-- **Установщик приложения**: NSIS (`src-tauri\target\release\bundle\nsis\Vibauncher_0.8.0_x64-setup.exe`).
+- **Установщик приложения**: NSIS (`src-tauri\target\release\bundle\nsis\Vibauncher_0.9.0_x64-setup.exe`).
+- **Stage 7 (v0.9.0)**: встроенный шрифт Viba Handjet (`src/fonts/Handjet.ttf`, OFL) и предпросмотр `#fontPreview` в настройках; `autoBackupBeforeLaunch`/`autoBackupScope`/`backupKeep` (ротация автоматических бэкапов, ручные не удаляются) + `compatCheckBeforeLaunch`; `clear_content_cache`; `get_system_memory` и рекомендация ОЗУ в редакторе профиля; кнопка «▶ Зайти» у сервера; горячие клавиши `Ctrl+K`, `Ctrl+1..4`, `Ctrl+N`, `Ctrl+,` (палитра и вкладки сборки).
 - **Drag & drop**: перетаскивание `.jar`, `.zip` или папок в карточки сборок для добавления файлов.
 - **Java discovery + автозагрузка**: `JAVA_HOME` → стандартные папки → `PATH` → `app_data_dir()/java`, разбор `java -version`, подбор версии под выбранную версию игры; при нехватке подходящей Java (включая старую Java 8/11/17 для старых версий Minecraft, когда установлена только новая) автоматически скачивается Temurin JRE нужного релиза с Adoptium, безопасно распаковывается в `app_data_dir()/java` и используется при запуске. Для старых версий (требуемая Java ≤16) новая Java 25 не считается подходящей; для современных (17+) подходит более новая. Ссылки на скачивание Temurin/Oracle остаются запасным вариантом.
 - **Full Forge version list**: парсинг maven-metadata.xml и promotions_slim.json, автоматическое определение рекомендуемых/latest версий.
@@ -72,7 +73,7 @@ D:\project\
 - `backups.rs` — `create_backup`/`list_backups`/`restore_backup`/`delete_backup`/`ensure_backups_dir`: zip с манифестом `vibauncher-backup.json`, области `light`/`full`, проверка манифеста/профиля/путей (zip-slip), атомарная запись через `.part`, **3 теста**.
 - `updater.rs` — `check_for_update`/`install_update` через `tauri-plugin-updater` (`UpdateInfo {version, currentVersion, notes, date}`, `UpdateProgress {stage, downloaded, total, percent}`), события `update:progress`, guard `UPDATE_INSTALLING`, сброс флага при ошибке; на Windows NSIS-установщик перезапускает приложение, на других ОС `app.restart()`; **2 теста**.
 - `java.rs` — поиск Java (система + `app_data_dir()/java`), автоматическая загрузка Temurin JRE с Adoptium при нехватке подходящей версии (включая старую Java для старых версий Minecraft), безопасная распаковка zip, прогресс; **5 тестов**.
-- 78 юнит-тестов (78 passed, 0 failed), включая `profiles` (3), `accounts` (3), `installer` (3), `mods` (4), `java` (5), `content` (14), `servers` (4), `worlds` (2), `settings` (4), `stats` (3), `crashes` (3), `maintenance` (2), `backups` (3), `updater` (2), 12 тестов `auth`, 9 тестов `ely` и 2 теста `launcher`.
+- **78 юнит-тестов (v0.8.0), 87 в v0.9.0** (87 passed, 0 failed): включая `compat`/`modpack` модули и новые проверки Stage 7–9.
 
 ## Запуск и сборка
 

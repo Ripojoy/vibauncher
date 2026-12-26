@@ -24,6 +24,7 @@ const BUILD_EXTRA_TABS = [
   { key: 'screenshots', title: 'Скриншоты', emoji: '📸', cls: 'shots' },
   { key: 'crashes', title: 'Краши', emoji: '💥', cls: 'crashes' },
   { key: 'backups', title: 'Бэкапы', emoji: '💾', cls: 'backups' },
+  { key: 'compat', title: 'Проверка', emoji: '🩺', cls: 'compat' },
 ];
 
 // ---------------------------------------------------------------------------
@@ -42,7 +43,10 @@ const settingsDefaults = Theme ? Theme.DEFAULTS : {
   cornerRadius: 20, fontScale: 1, compactDensity: false, animations: true,
   backgroundStyle: 'tonal', compactSidebar: false, fontFamily: 'system', showSnapshots: false,
   elybySkins: true, closeToTray: true, onboarded: false, backgroundPreset: 'none',
-  backgroundDim: 18, backgroundBlur: 0, gameDir: '',
+  backgroundDim: 18, backgroundBlur: 0,
+  autoBackupBeforeLaunch: false, autoBackupScope: 'light', backupKeep: 5,
+  compatCheckBeforeLaunch: false,
+  gameDir: '',
 };
 let currentSessionProvider = '';
 
@@ -1602,8 +1606,47 @@ function openEditor(profile, base) {
     $('pfLoaderVersionWrap').hidden = true;
   }
   updateEditorVersionInfo();
+  refreshEditorRamInfo();
   scheduleEditorJavaEnsure($('pfVersion').value);
   $('pfName').focus();
+}
+
+let editorSystemRamBytes = 0;
+async function refreshEditorRamInfo() {
+  const label = $('pfSystemRam');
+  const btn = $('pfRecommendRamBtn');
+  if (!label) return;
+  try {
+    const bytes = await invoke('get_system_memory');
+    editorSystemRamBytes = Number(bytes) || 0;
+    const gb = editorSystemRamBytes / (1024 ** 3);
+    label.textContent = `ОЗУ системы: ${gb.toFixed(1)} ГБ`;
+    if (btn) btn.disabled = !editorSystemRamBytes;
+    if (!editorSystemRamBytes && $('pfRamHint')) {
+      $('pfRamHint').textContent = 'Не удалось определить объём ОЗУ.';
+    }
+  } catch (err) {
+    editorSystemRamBytes = 0;
+    label.textContent = 'ОЗУ системы: не удалось определить';
+    if (btn) btn.disabled = true;
+    if ($('pfRamHint')) $('pfRamHint').textContent = errorText(err);
+  }
+}
+
+function recommendEditorRam() {
+  if (!editorSystemRamBytes) return;
+  const totalMb = editorSystemRamBytes / (1024 * 1024);
+  const max = Math.min(8192, Math.max(2048, Math.round((totalMb / 2) / 512) * 512));
+  const min = Math.min(1024, max);
+  $('pfMinMem').value = min;
+  $('pfMaxMem').value = max;
+  if ($('pfRamHint')) {
+    $('pfRamHint').textContent = `Рекомендовано: ${min}–${max} МБ (около половины ОЗУ, максимум 8 ГБ).`;
+  }
+}
+
+if ($('pfRecommendRamBtn')) {
+  $('pfRecommendRamBtn').addEventListener('click', recommendEditorRam);
 }
 
 function closeEditor() {
@@ -1804,15 +1847,34 @@ function hideLaunchProgress() {
   if (label) label.textContent = '';
 }
 
-async function playGame() {
+async function playGame(quickPlay = null) {
   if (playBusy) return;
   if (!loggedIn || !javaOk) {
     updatePlayState();
     return;
   }
+  const profile = activeProfile();
+  if (
+    profile &&
+    settingsState.compatCheckBeforeLaunch &&
+    profile.loader &&
+    !['vanilla', 'optifine'].includes(String(profile.loader).toLowerCase())
+  ) {
+    try {
+      const report = await invoke('check_profile_compat', { profileId: profile.id });
+      const errors = ((report && report.findings) || []).filter((f) => f.severity === 'error');
+      if (errors.length) {
+        const preview = errors.slice(0, 5).map((f) => `• ${f.title}: ${f.message}`).join('\n');
+        const ok = await uiConfirm(
+          `Проверка нашла критичные проблемы (${errors.length}):\n\n${preview}${errors.length > 5 ? '\n…' : ''}\n\nВсё равно запустить игру?`,
+          { title: 'Проблемы совместимости модов', confirmLabel: 'Всё равно запустить', danger: true }
+        );
+        if (!ok) return;
+      }
+    } catch (_) {}
+  }
   playBusy = true;
   updatePlayState();
-  const profile = activeProfile();
   $('status').textContent = `Подготовка запуска (${profile ? profileTitle(profile) : 'Minecraft'})…`;
   $('status').className = 'status-line';
   $('progressWrap').hidden = false;
@@ -1823,7 +1885,7 @@ async function playGame() {
   try {
     const result = await invoke('play_game', {
       profileId: profile ? profile.id : null,
-      quickPlay: null,
+      quickPlay: quickPlay || null,
     });
     if (result && result.started) {
       // If the process already exited (instant crash) while play_game was
@@ -1962,7 +2024,18 @@ function renderSettings() {
   $('setCompactSidebar').checked = !!settingsState.compactSidebar;
   $('setCompactDensity').checked = !!settingsState.compactDensity;
   $('setAnimations').checked = !!settingsState.animations;
-  $('setHighContrast').checked = !!settingsState.highContrast;
+  if ($('setHighContrast')) $('setHighContrast').checked = !!settingsState.highContrast;
+  if ($('setCompatCheck')) $('setCompatCheck').checked = !!settingsState.compatCheckBeforeLaunch;
+  const autoBackupChecks = document.querySelectorAll('.backup-auto-checkbox');
+  autoBackupChecks.forEach((el) => {
+    el.checked = !!settingsState.autoBackupBeforeLaunch;
+  });
+  if (document.querySelector('.backup-auto-row .backup-scope-select')) {
+    document.querySelector('.backup-auto-row .backup-scope-select').value = settingsState.autoBackupScope || 'light';
+  }
+  if (document.querySelector('.backup-keep-input')) {
+    document.querySelector('.backup-keep-input').value = String(settingsState.backupKeep || 5);
+  }
 
   renderWallpaperControls();
   updateAppearanceLabels(settingsState);
@@ -2138,6 +2211,7 @@ for (const [id, key] of [
   ['setCompactDensity', 'compactDensity'],
   ['setAnimations', 'animations'],
   ['setHighContrast', 'highContrast'],
+  ['setCompatCheck', 'compatCheckBeforeLaunch'],
 ]) {
   $(id).addEventListener('change', () => {
     persistSettings({ [key]: $(id).checked });
@@ -4921,6 +4995,7 @@ function extraTabCommand(kind) {
   if (kind === 'screenshots') return 'list_screenshots';
   if (kind === 'crashes') return 'list_crashes';
   if (kind === 'backups') return 'list_backups';
+  if (kind === 'compat') return 'check_profile_compat';
   return null;
 }
 
@@ -4935,7 +5010,7 @@ async function loadBuildExtra(profileId, kind, force = false) {
   try {
     const data = await invoke(cmd, { profileId });
     if (seq !== st.seq) return st;
-    st.data = Array.isArray(data) ? data : [];
+    st.data = kind === 'compat' ? data || null : Array.isArray(data) ? data : [];
     st.loaded = true;
   } catch (err) {
     if (seq !== st.seq) return st;
@@ -6006,6 +6081,25 @@ function serverItemRow(profile, server) {
   const actions = document.createElement('div');
   actions.className = 'server-actions';
   const loading = !!(ping && ping.loading);
+  const join = document.createElement('button');
+  join.type = 'button';
+  join.className = 'btn small primary server-join-btn';
+  join.textContent = '▶ Зайти';
+  join.title = `Сделать сборку активной и сразу подключиться к ${server.ip}`;
+  join.disabled = playBusy;
+  join.addEventListener('click', async () => {
+    if (playBusy) return;
+    const ok = await activateProfile(profile.id);
+    if (!ok) return;
+    if (javaRefreshPromise) {
+      await javaRefreshPromise;
+    } else {
+      await refreshJavaForProfile(true);
+    }
+    if (!javaOk || playBusy) return;
+    playGame(server.ip);
+  });
+  actions.appendChild(join);
   const check = document.createElement('button');
   check.type = 'button';
   check.className = 'btn small tonal server-check-btn';
@@ -6299,6 +6393,126 @@ function buildScreenshotsTab(profile, st) {
   return frag;
 }
 
+function buildCompatTab(profile, st) {
+  const frag = document.createDocumentFragment();
+  const bar = document.createElement('div');
+  bar.className = 'build-extra-bar compat-toolbar';
+  bar.appendChild(extraRefreshButton(profile, 'compat', st.loading));
+  const hint = extraHint(
+    'Проверка читает метаданные модов (Fabric/Quilt/Forge/NeoForge): зависимости, конфликты, версию Minecraft и загрузчик. Дополнительно сверяет стороны клиент/сервер через Modrinth. Отключённые моды не проверяются.'
+  );
+  if (st.error) {
+    frag.appendChild(bar);
+    frag.appendChild(hint);
+    frag.appendChild(extraErrorBox(profile, 'compat', st.error));
+    return frag;
+  }
+  if (!st.loaded) {
+    frag.appendChild(bar);
+    frag.appendChild(hint);
+    frag.appendChild(extraPlaceholder('Проверка совместимости модов…'));
+    return frag;
+  }
+  const report = st.data;
+  if (!report) {
+    frag.appendChild(bar);
+    frag.appendChild(hint);
+    frag.appendChild(extraEmpty('Нет данных проверки.'));
+    return frag;
+  }
+  const summary = document.createElement('div');
+  summary.className = 'compat-summary';
+  const errors = report.findings.filter((f) => f.severity === 'error').length;
+  const warnings = report.findings.filter((f) => f.severity === 'warning').length;
+  const infos = report.findings.filter((f) => f.severity === 'info').length;
+  const stat = (cls, icon, label, value) => {
+    const el = uiEl('div', `compat-stat ${cls}`);
+    el.appendChild(uiEl('span', 'compat-stat-icon', icon));
+    const body = uiEl('div', 'compat-stat-body');
+    body.appendChild(uiEl('strong', '', String(value)));
+    body.appendChild(uiEl('span', 'muted small', label));
+    el.appendChild(body);
+    return el;
+  };
+  summary.appendChild(stat('errors', '🔴', 'Критичные (вероятен краш)', errors));
+  summary.appendChild(stat('warnings', '🟠', 'Предупреждения (нюансы/лаги)', warnings));
+  summary.appendChild(stat('infos', '🟡', 'Информация', infos));
+  frag.appendChild(bar);
+  const count = uiEl('div', 'muted small compat-counts');
+  count.textContent = `Модов: активно ${report.activeMods}, отключено ${report.disabledMods} из ${report.totalMods}${report.networkChecked ? ' · Modrinth проверен' : ''}`;
+  frag.appendChild(count);
+  frag.appendChild(hint);
+  frag.appendChild(summary);
+
+  if (!report.findings.length) {
+    frag.appendChild(uiEl('div', 'notice ok compat-ok', '✓ Проблем совместимости не найдено — сборка должна запускаться штатно.'));
+    return frag;
+  }
+  const copyBtn = uiEl('button', 'btn small tonal compat-copy', '📋 Скопировать отчёт');
+  copyBtn.type = 'button';
+  copyBtn.addEventListener('click', async () => {
+    const lines = [`Проверка совместимости: ${profile.name || 'сборка'} (${report.loader} ${report.gameVersion})`];
+    for (const f of report.findings) {
+      const tag = f.severity === 'error' ? '🔴' : f.severity === 'warning' ? '🟠' : '🟡';
+      lines.push(`${tag} ${f.title}: ${f.message}${f.mods && f.mods.length ? ' [' + f.mods.join(', ') + ']' : ''}`);
+    }
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toast('Отчёт скопирован в буфер обмена.');
+    } catch (_) {
+      toast('Не удалось скопировать отчёт.', 'error');
+    }
+  });
+  frag.appendChild(copyBtn);
+
+  const list = uiEl('div', 'compat-list');
+  for (const f of report.findings) {
+    const sev = f.severity === 'error' ? 'error' : f.severity === 'warning' ? 'warning' : 'info';
+    const card = uiEl('div', `compat-finding ${sev}`);
+    const head = uiEl('div', 'compat-finding-head');
+    head.appendChild(uiEl('span', 'compat-finding-dot', sev === 'error' ? '🔴' : sev === 'warning' ? '🟠' : '🟡'));
+    head.appendChild(uiEl('strong', '', f.title));
+    card.appendChild(head);
+    card.appendChild(uiEl('p', 'small compat-finding-message', f.message));
+    if (Array.isArray(f.mods) && f.mods.length) {
+      const modsWrap = uiEl('div', 'compat-finding-mods');
+      for (const raw of f.mods) {
+        const m = String(raw);
+        const match = m.match(/\[([^\]]+)\]$/);
+        const file = match ? match[1] : '';
+        const label = match ? m.slice(0, match.index).trim() : m;
+        const chip = uiEl('span', 'compat-mod-chip');
+        chip.appendChild(uiEl('span', '', label));
+        if (file && !file.toLowerCase().endsWith('.disabled')) {
+          const off = uiEl('button', 'link-btn compat-disable-btn', 'Отключить');
+          off.type = 'button';
+          off.title = `Отключить файл ${file}`;
+          off.addEventListener('click', async () => {
+            try {
+              await invoke('set_content_enabled', { profileId: profile.id, kind: 'mod', name: file, enabled: false });
+              toast(`Мод ${label} отключён.`);
+              runsAfterCompatChange(profile.id);
+            } catch (err) {
+              toast(`Не удалось отключить мод: ${errorText(err)}`, 'error');
+            }
+          });
+          chip.appendChild(off);
+        }
+        modsWrap.appendChild(chip);
+      }
+      card.appendChild(modsWrap);
+    }
+    list.appendChild(card);
+  }
+  frag.appendChild(list);
+  return frag;
+}
+
+function runsAfterCompatChange(profileId) {
+  buildsState.extras.delete(`${profileId}::compat`);
+  reloadBuildExtra(profileId, 'compat');
+}
+
 function buildExtraSection(profile, def) {
   const st = extraTabState(profile.id, def.key);
   if (!st.loaded && !st.loading) loadBuildExtra(profile.id, def.key);
@@ -6307,6 +6521,7 @@ function buildExtraSection(profile, def) {
   if (def.key === 'screenshots') return buildScreenshotsTab(profile, st);
   if (def.key === 'crashes') return buildCrashesTab(profile, st);
   if (def.key === 'backups') return buildBackupsTab(profile, st);
+  if (def.key === 'compat') return buildCompatTab(profile, st);
   return buildScreenshotsTab(profile, st);
 }
 
@@ -6538,7 +6753,14 @@ function renderBuildCard(profile) {
   }
   for (const def of BUILD_EXTRA_TABS) {
     const st = extraTabState(profile.id, def.key);
-    const count = st.loaded && Array.isArray(st.data) ? st.data.length : null;
+    let count = null;
+    if (st.loaded) {
+      if (def.key === 'compat') {
+        count = st.data && Array.isArray(st.data.findings) ? st.data.findings.length : null;
+      } else if (Array.isArray(st.data)) {
+        count = st.data.length;
+      }
+    }
     appendBuildTab(def.key, def.title, def.emoji, def.cls, count, true);
   }
   card.appendChild(tabBar);
@@ -7239,6 +7461,50 @@ function buildBackupsTab(profile, st) {
   bar.appendChild(folderBtn);
   bar.appendChild(extraRefreshButton(profile, 'backups', st.loading));
   frag.appendChild(bar);
+
+  // Automatic pre-launch backups (global settings, applied to every build).
+  const autoRow = uiEl('div', 'backup-auto-row');
+  const autoLabel = document.createElement('label');
+  autoLabel.className = 'check-row backup-auto-check';
+  const autoCheck = document.createElement('input');
+  autoCheck.type = 'checkbox';
+  autoCheck.className = 'backup-auto-checkbox';
+  autoCheck.checked = !!settingsState.autoBackupBeforeLaunch;
+  autoCheck.addEventListener('change', () => persistSettings({ autoBackupBeforeLaunch: autoCheck.checked }));
+  const autoText = document.createElement('span');
+  autoText.className = 'small';
+  autoText.textContent = 'Автобэкап перед каждым запуском игры';
+  autoLabel.appendChild(autoCheck);
+  autoLabel.appendChild(autoText);
+  autoRow.appendChild(autoLabel);
+
+  const autoScope = document.createElement('select');
+  autoScope.className = 'input select backup-scope-select auto-backup-scope';
+  for (const [value, label] of [['light', 'Лёгкий (миры, конфиги, настройки)'], ['full', 'Полный (+ моды и ресурспаки)']]) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = label;
+    autoScope.appendChild(opt);
+  }
+  autoScope.value = settingsState.autoBackupScope || 'light';
+  autoScope.addEventListener('change', () => persistSettings({ autoBackupScope: autoScope.value }));
+  autoRow.appendChild(autoScope);
+
+  const keepLabel = uiEl('label', 'backup-keep-label small', 'Хранить автобэкапов:');
+  const keepInput = document.createElement('input');
+  keepInput.type = 'number';
+  keepInput.className = 'input backup-keep-input';
+  keepInput.min = '1';
+  keepInput.max = '20';
+  keepInput.value = String(settingsState.backupKeep || 5);
+  keepInput.addEventListener('change', () => {
+    const n = Math.min(20, Math.max(1, parseInt(keepInput.value, 10) || 5));
+    keepInput.value = String(n);
+    persistSettings({ backupKeep: n });
+  });
+  keepLabel.appendChild(keepInput);
+  autoRow.appendChild(keepLabel);
+  frag.appendChild(autoRow);
 
   frag.appendChild(
     extraHint(
@@ -7992,6 +8258,23 @@ if ($('filesCheckBtn')) {
 if ($('filesRepairBtn')) {
   $('filesRepairBtn').addEventListener('click', repairGameFiles);
 }
+if ($('clearContentCacheBtn')) {
+  $('clearContentCacheBtn').addEventListener('click', async () => {
+    const ok = await uiConfirm(
+      'Очистить кэш метаданных Modrinth? При следующем поиске данные будут загружены заново.',
+      { title: 'Очистить кэш контента?', confirmLabel: 'Очистить' }
+    );
+    if (!ok) return;
+    try {
+      const freed = await invoke('clear_content_cache');
+      buildsState.extras.clear();
+      loadStorageReport(true);
+      toast(freed > 0 ? `Кэш контента очищен (освобождено ${formatBytes(freed) || '0 Б'}).` : 'Кэш контента уже пуст.');
+    } catch (err) {
+      toast(`Не удалось очистить кэш: ${errorText(err)}`, 'error');
+    }
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Tauri events
@@ -8130,6 +8413,1225 @@ listen('content:installed', () => {
   if (currentView === 'builds') {
     refreshBuildsView();
   }
+});
+
+// ---------------------------------------------------------------------------
+// Stage 9: hardware auto-optimized build wizard
+// ---------------------------------------------------------------------------
+
+const WIZARD_STEPS = ['Цель', 'Железо', 'Параметры', 'Моды', 'Установка'];
+const WIZARD_GOALS = [
+  {
+    key: 'solo',
+    emoji: '🌱',
+    title: 'Одиночная игра',
+    desc: 'Комфортная повседневная сборка: производительность и полезные мелочи.',
+  },
+  {
+    key: 'server',
+    emoji: '🌐',
+    title: 'Игра на сервере',
+    desc: 'Только клиентские моды, которые безопасны для мультиплеера.',
+  },
+  {
+    key: 'build',
+    emoji: '🧱',
+    title: 'Строительство',
+    desc: 'Оптимизация и инструменты для больших проектов и творчества.',
+  },
+  {
+    key: 'adventure',
+    emoji: '🧭',
+    title: 'Приключения',
+    desc: 'Исследование мира, атмосфера и удобные подсказки.',
+  },
+  {
+    key: 'pvp',
+    emoji: '⚔️',
+    title: 'PvP',
+    desc: 'Максимальный FPS и минимум лишнего — только нужные утилиты.',
+  },
+];
+
+const WIZARD_TIERS = {
+  low: {
+    title: 'Низкий',
+    desc: 'До 8 ГБ ОЗУ — только оптимизаторы.',
+    mods: 'Sodium/Embeddium, Lithium, FerriteCore и др.',
+  },
+  mid: {
+    title: 'Средний',
+    desc: '8–16 ГБ ОЗУ — оптимизаторы и базовые утилиты.',
+    mods: 'Sodium Extra, AppleSkin, Jade, Mod Menu и др.',
+  },
+  high: {
+    title: 'Высокий',
+    desc: 'Больше 16 ГБ и дискретная видеокарта — оптимизация, утилиты и графика.',
+    mods: 'Всё из среднего + Iris/Oculus и дополнительные визуальные моды (по желанию).',
+  },
+};
+
+const WIZARD_CATEGORIES = {
+  performance: { title: 'Оптимизация', emoji: '⚡', cls: 'mods' },
+  utility: { title: 'Удобства', emoji: '🧰', cls: 'packs' },
+  visual: { title: 'Графика и шейдеры (необязательно)', emoji: '🌅', cls: 'shaders' },
+};
+
+let wizardSpecsCache = null;
+let wizardState = createWizardState();
+
+function createWizardState() {
+  return {
+    open: false,
+    step: 0,
+    goal: 'solo',
+    specs: null,
+    specsLoading: false,
+    specsError: null,
+    specsPromise: null,
+    tier: 'mid',
+    tierTouched: false,
+    versionsLoading: false,
+    loader: 'fabric',
+    gameVersion: '',
+    name: '',
+    nameTouched: false,
+    maxMemory: 4096,
+    maxMemoryTouched: false,
+    separateDir: true,
+    formError: null,
+    plan: [],
+    planKey: '',
+    planLoadingKey: '',
+    planSeq: 0,
+    planError: null,
+    planErrorKey: null,
+    selected: new Set(),
+    installItems: [],
+    progress: new Map(),
+    activeInstall: null,
+    installStage: '',
+    summary: null,
+    installError: null,
+    javaWarning: '',
+    busy: false,
+    createdProfileId: null,
+    quick: false,
+  };
+}
+
+function wizEsc(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => {
+    if (ch === '&') return '&amp;';
+    if (ch === '<') return '&lt;';
+    if (ch === '>') return '&gt;';
+    if (ch === '"') return '&quot;';
+    return '&#39;';
+  });
+}
+
+function wizardDefaultName(goal) {
+  if (goal === 'server') return 'Сборка для сервера';
+  if (goal === 'build') return 'Сборка для строительства';
+  if (goal === 'adventure') return 'Сборка для приключений';
+  if (goal === 'pvp') return 'PvP сборка';
+  return 'Оптимизированная сборка';
+}
+
+function wizardRamLabel(mb) {
+  const n = Number(mb) || 0;
+  if (n >= 1024) {
+    const gb = n / 1024;
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1).replace('.', ',')} ГБ`;
+  }
+  return `${n} МБ`;
+}
+
+function wizardTierTitle(tier) {
+  return (WIZARD_TIERS[tier] && WIZARD_TIERS[tier].title) || tier;
+}
+
+function wizardPlanKey() {
+  return `${wizardState.goal}|${wizardState.tier}|${wizardState.loader}`;
+}
+
+function uniqueWizardName(base) {
+  const clean = String(base || '').trim().slice(0, 60) || 'Оптимизированная сборка';
+  const used = new Set(
+    (profilesState.profiles || []).map((p) => String(p.name || '').trim().toLowerCase())
+  );
+  if (!used.has(clean.toLowerCase())) return clean;
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = `${clean} (${i})`;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+  return `${clean} (${Date.now() % 1000})`;
+}
+
+function wizardApplySpecs(specs) {
+  if (!specs) return;
+  if (!wizardState.tierTouched && specs.tier) {
+    wizardState.tier = specs.tier;
+  }
+  if (!wizardState.maxMemoryTouched && specs.recommendedRamMb) {
+    wizardState.maxMemory = specs.recommendedRamMb;
+  }
+}
+
+async function wizardLoadSpecs(force = false) {
+  if (!force && wizardState.specs) return wizardState.specs;
+  if (!force && wizardSpecsCache) {
+    wizardState.specs = wizardSpecsCache;
+    wizardApplySpecs(wizardSpecsCache);
+    if (wizardState.open) renderWizard();
+    return wizardSpecsCache;
+  }
+  if (!force && wizardState.specsPromise) return wizardState.specsPromise;
+  wizardState.specsLoading = true;
+  wizardState.specsError = null;
+  if (wizardState.open) renderWizard();
+  const promise = (async () => {
+    try {
+      const specs = await invoke('get_system_specs');
+      wizardSpecsCache = specs;
+      wizardState.specs = specs;
+      wizardApplySpecs(specs);
+      return specs;
+    } catch (err) {
+      wizardState.specsError = errorText(err);
+      throw err;
+    } finally {
+      wizardState.specsLoading = false;
+      wizardState.specsPromise = null;
+      if (wizardState.open) renderWizard();
+    }
+  })();
+  wizardState.specsPromise = promise;
+  return promise;
+}
+
+async function wizardLoadVersions() {
+  if ((versionsState.versions || []).length || wizardState.versionsLoading) return;
+  wizardState.versionsLoading = true;
+  if (wizardState.open) renderWizard();
+  try {
+    await loadVersions(false);
+    const visible = visibleUiVersions();
+    if (!wizardState.gameVersion || !visible.some((v) => v.id === wizardState.gameVersion)) {
+      const latest = visible.find((v) => v.id === versionsState.latestRelease) || visible[0];
+      wizardState.gameVersion = latest ? latest.id : versionsState.latestRelease || '';
+    }
+  } finally {
+    wizardState.versionsLoading = false;
+    if (wizardState.open) renderWizard();
+  }
+}
+
+function openModpackWizard() {
+  const modal = $('modpackWizard');
+  if (!modal) return;
+  wizardState = createWizardState();
+  wizardState.open = true;
+  wizardState.goal = 'solo';
+  wizardState.name = wizardDefaultName('solo');
+  const visible = visibleUiVersions();
+  const initial = visible.find((v) => v.id === versionsState.latestRelease) || visible[0];
+  wizardState.gameVersion = initial ? initial.id : versionsState.latestRelease || '';
+  modal.hidden = false;
+  renderWizard();
+  wizardLoadSpecs().catch(() => {});
+  wizardLoadVersions().catch(() => {});
+}
+
+function closeModpackWizard(force = false) {
+  if (wizardState.busy && !force) {
+    toast('Дождитесь завершения установки сборки.', 'error');
+    return;
+  }
+  const modal = $('modpackWizard');
+  if (modal) modal.hidden = true;
+  wizardState.open = false;
+}
+
+function wizardInvalidatePlan() {
+  wizardState.planSeq += 1;
+  wizardState.planKey = '';
+  wizardState.planLoadingKey = '';
+  wizardState.plan = [];
+  wizardState.planError = null;
+  wizardState.planErrorKey = null;
+  wizardState.selected = new Set();
+}
+
+function ensureWizardPlan() {
+  if (wizardState.step !== 3 || wizardState.busy) return;
+  const key = wizardPlanKey();
+  if (wizardState.planKey === key || wizardState.planLoadingKey === key) return;
+  if (wizardState.planErrorKey === key) return;
+  wizardState.planLoadingKey = key;
+  wizardState.planError = null;
+  wizardState.planErrorKey = null;
+  wizardState.plan = [];
+  const seq = ++wizardState.planSeq;
+  if (wizardState.open && wizardState.step === 3) renderWizard();
+  invoke('plan_modpack', {
+    goal: wizardState.goal,
+    tier: wizardState.tier,
+    loader: wizardState.loader,
+  })
+    .then((mods) => {
+      if (seq !== wizardState.planSeq) return;
+      wizardState.plan = Array.isArray(mods) ? mods : [];
+      wizardState.planKey = key;
+      wizardState.selected = new Set(
+        wizardState.plan.filter((m) => m.recommended).map((m) => m.slug)
+      );
+      wizardState.planLoadingKey = '';
+      if (wizardState.open && wizardState.step === 3) renderWizard();
+    })
+    .catch((err) => {
+      if (seq !== wizardState.planSeq) return;
+      wizardState.planLoadingKey = '';
+      wizardState.planError = errorText(err);
+      wizardState.planErrorKey = key;
+      wizardState.planKey = '';
+      if (wizardState.open && wizardState.step === 3) renderWizard();
+    });
+}
+
+function wizardGoalHtml() {
+  return `
+    <p class="muted small wizard-lead">Для чего собираете сборку? От цели зависит набор модов и то, какие из них безопасны для серверов.</p>
+    <div class="wizard-goal-grid">
+      ${WIZARD_GOALS.map(
+        (g) => `
+        <button type="button" class="wizard-goal-card${wizardState.goal === g.key ? ' active' : ''}" data-wizard-goal="${g.key}">
+          <span class="wizard-goal-emoji" aria-hidden="true">${g.emoji}</span>
+          <strong>${wizEsc(g.title)}</strong>
+          <span class="muted small">${wizEsc(g.desc)}</span>
+        </button>`
+      ).join('')}
+    </div>
+    <div class="wizard-note">Сборка создаётся автоматически: лаунчер установит загрузчик и скачает выбранные моды с Modrinth. Всё можно будет изменить позже в редакторе сборки.</div>
+  `;
+}
+
+function wizardHardwareHtml() {
+  const s = wizardState.specs;
+  if (!s) {
+    if (wizardState.specsError) {
+      return `
+        <div class="notice error wizard-error-box">
+          <strong>Не удалось определить характеристики компьютера.</strong>
+          <p class="small">${wizEsc(wizardState.specsError)}</p>
+          <button type="button" class="btn tonal small" id="wizardSpecsRetryBtn">Повторить</button>
+        </div>`;
+    }
+    return `<div class="wizard-loading"><span class="wizard-spinner" aria-hidden="true"></span><strong>Определяем характеристики компьютера…</strong><span class="muted small">Смотрим объём ОЗУ, процессор и видеокарту.</span></div>`;
+  }
+  const tier = wizardState.tier;
+  const gpuKnown = s.gpuName && s.gpuName !== 'Не определена';
+  const gpuExtra = [s.gpuVendor, gpuKnown ? (s.gpuDiscrete ? 'дискретная' : 'встроенная') : '']
+    .filter(Boolean)
+    .join(' · ');
+  return `
+    <p class="muted small wizard-lead">Характеристики определены автоматически. Уровень сборки можно изменить вручную — например, если хотите более лёгкий вариант.</p>
+    <div class="wizard-specs-grid">
+      <div class="wizard-spec-card">
+        <span class="wizard-spec-icon" aria-hidden="true">🧠</span>
+        <div><span class="muted small">Оперативная память</span><strong>${wizEsc(wizardRamLabel(s.totalRamMb))}</strong></div>
+      </div>
+      <div class="wizard-spec-card">
+        <span class="wizard-spec-icon" aria-hidden="true">⚙️</span>
+        <div><span class="muted small">Процессор</span><strong>${wizEsc(s.cpuCores)} ядер</strong><small class="muted wizard-spec-sub">${wizEsc(s.cpuModel || '')}</small></div>
+      </div>
+      <div class="wizard-spec-card">
+        <span class="wizard-spec-icon" aria-hidden="true">🎮</span>
+        <div><span class="muted small">Видеокарта</span><strong>${wizEsc(gpuKnown ? s.gpuName : 'Не определена')}</strong><small class="muted wizard-spec-sub">${wizEsc(gpuExtra)}</small></div>
+      </div>
+    </div>
+    <div class="wizard-tier-section">
+      <div class="wizard-section-title"><strong>Уровень сборки</strong><span class="muted small">Автоматически: ${wizEsc(wizardTierTitle(s.tier))}${s.tier === tier ? ' · выбран' : ''}</span></div>
+      <div class="wizard-tier-grid">
+        ${['low', 'mid', 'high']
+          .map((key) => {
+            const info = WIZARD_TIERS[key];
+            return `
+              <button type="button" class="wizard-tier-card${tier === key ? ' active' : ''}" data-wizard-tier="${key}">
+                <span class="wizard-tier-head"><strong>${wizEsc(info.title)}</strong>${s.tier === key ? '<span class="chip wizard-badge recommended">рекомендуется</span>' : ''}</span>
+                <span class="muted small">${wizEsc(info.desc)}</span>
+                <span class="wizard-tier-mods">${wizEsc(info.mods)}</span>
+              </button>`;
+          })
+          .join('')}
+      </div>
+    </div>
+    <p class="hint">Максимум ОЗУ для сборки: ${wizEsc(s.recommendedRamMb)} МБ. Его можно изменить на следующем шаге.</p>
+  `;
+}
+
+function wizardParamsHtml() {
+  const visible = visibleUiVersions();
+  const version = wizardState.gameVersion;
+  const versionOptions = visible.length
+    ? visible
+        .map(
+          (v) =>
+            `<option value="${wizEsc(v.id)}"${v.id === version ? ' selected' : ''}>${wizEsc(versionTitle(v))}</option>`
+        )
+        .join('')
+    : `<option value="">${wizardState.versionsLoading ? 'Загрузка версий…' : 'Нет доступных версий'}</option>`;
+  const loaders = [
+    ['fabric', 'Fabric (рекомендуется)'],
+    ['quilt', 'Quilt'],
+    ['forge', 'Forge'],
+    ['neoforge', 'NeoForge'],
+  ];
+  const s = wizardState.specs;
+  const recommended = s ? s.recommendedRamMb : 4096;
+  return `
+    <p class="muted small wizard-lead">Имя сборки, версия игры и загрузчик. Для сборки будет создан отдельный инстанс, чтобы её файлы не смешивались с другими.</p>
+    <div class="wizard-form">
+      <label class="wizard-field">
+        <span>Название сборки</span>
+        <input class="input" type="text" id="wizardNameInput" maxlength="60" value="${wizEsc(wizardState.name)}" placeholder="Например, Уютная сборка" autocomplete="off" />
+      </label>
+      <div class="wizard-form-row">
+        <label class="wizard-field">
+          <span>Версия Minecraft</span>
+          <select class="input select" id="wizardVersionSelect"${visible.length ? '' : ' disabled'}>${versionOptions}</select>
+        </label>
+        <label class="wizard-field">
+          <span>Загрузчик</span>
+          <select class="input select" id="wizardLoaderSelect">
+            ${loaders
+              .map(
+                ([value, label]) =>
+                  `<option value="${value}"${value === wizardState.loader ? ' selected' : ''}>${label}</option>`
+              )
+              .join('')}
+          </select>
+        </label>
+      </div>
+      <div class="wizard-field">
+        <span>Максимум ОЗУ для игры</span>
+        <div class="wizard-ram-row">
+          <input class="input" type="number" id="wizardRamInput" min="512" max="32768" step="256" value="${Number.isFinite(Number(wizardState.maxMemory)) ? Number(wizardState.maxMemory) : 4096}" />
+          <span class="muted small">МБ</span>
+          <button type="button" class="btn tonal small" id="wizardRecRamBtn">Рекомендуется: ${Number(recommended) || 4096} МБ</button>
+        </div>
+        <small class="muted">${s ? `Всего ОЗУ: ${wizEsc(wizardRamLabel(s.totalRamMb))}. Половина уходит игре, но не больше 8 ГБ.` : 'Рекомендация появится после определения характеристик.'}</small>
+      </div>
+      <label class="check-row wizard-separate-row">
+        <input type="checkbox" id="wizardSeparateDir"${wizardState.separateDir ? ' checked' : ''} />
+        <span class="small"><strong>Отдельный инстанс</strong><br /><span class="muted">Моды, миры и настройки сборки хранятся отдельно от остальных сборок.</span></span>
+      </label>
+      <p class="hint error" id="wizardFormError"${wizardState.formError ? '' : ' hidden'}>${wizEsc(wizardState.formError || '')}</p>
+    </div>
+  `;
+}
+
+function wizardModRowHtml(m) {
+  const checked = wizardState.selected.has(m.slug);
+  const badges = [];
+  if (m.recommended) badges.push('<span class="chip wizard-badge recommended">рекомендуется</span>');
+  if (m.clientOnly) badges.push('<span class="chip wizard-badge">клиентский</span>');
+  return `
+    <label class="wizard-mod-row${checked ? ' selected' : ''}">
+      <input type="checkbox" data-wizard-mod="${wizEsc(m.slug)}"${checked ? ' checked' : ''} />
+      <div class="wizard-mod-main">
+        <div class="wizard-mod-title"><strong>${wizEsc(m.title)}</strong>${badges.join('')}</div>
+        <p class="muted small">${wizEsc(m.description)}</p>
+      </div>
+    </label>`;
+}
+
+function wizardModsHtml() {
+  const key = wizardPlanKey();
+  if (wizardState.planErrorKey === key && wizardState.planError) {
+    return `
+      <div class="notice error wizard-error-box">
+        <strong>Не удалось подобрать моды.</strong>
+        <p class="small">${wizEsc(wizardState.planError)}</p>
+        <button type="button" class="btn tonal small" id="wizardPlanRetryBtn">Повторить</button>
+      </div>`;
+  }
+  if (wizardState.planKey !== key || wizardState.planLoadingKey === key) {
+    return `<div class="wizard-loading"><span class="wizard-spinner" aria-hidden="true"></span><strong>Подбираем моды под цель и железо…</strong><span class="muted small">${wizEsc(wizardState.goal)} · ${wizEsc(wizardTierTitle(wizardState.tier))} · ${wizEsc(loaderName(wizardState.loader))}</span></div>`;
+  }
+  const plan = wizardState.plan || [];
+  if (!plan.length) {
+    return `
+      <div class="wizard-empty">
+        <strong>Для этой цели и загрузчика нет модов в каталоге.</strong>
+        <p class="muted small">Можно всё равно создать сборку с выбранным загрузчиком и добавить моды вручную во вкладке «Контент» или в редакторе.</p>
+      </div>
+      <div class="wizard-note">Нажмите «Создать сборку», чтобы продолжить без модов.</div>`;
+  }
+  const order = ['performance', 'utility', 'visual'];
+  let groupsHtml = '';
+  for (const cat of order) {
+    const mods = plan.filter((m) => m.category === cat);
+    if (!mods.length) continue;
+    const info = WIZARD_CATEGORIES[cat] || { title: cat, emoji: '📦', cls: 'mods' };
+    groupsHtml += `
+      <section class="wizard-mod-group">
+        <div class="wizard-mod-group-head">
+          <span class="tab-icon build-tab-icon tab-icon-${info.cls}" aria-hidden="true">${info.emoji}</span>
+          <strong>${wizEsc(info.title)}</strong>
+          <span class="muted small">${mods.length}</span>
+        </div>
+        <div class="wizard-mod-list">${mods.map(wizardModRowHtml).join('')}</div>
+      </section>`;
+  }
+  return `
+    <p class="muted small wizard-lead">Отметьте моды, которые хотите установить. Недоступные для Minecraft ${wizEsc(wizardState.gameVersion)} или загрузчика ${wizEsc(loaderName(wizardState.loader))} будут автоматически пропущены — сборка всё равно создастся.</p>
+    <div class="wizard-mods-toolbar">
+      <span class="small">Выбрано: <strong id="wizardSelectedCount">${wizardState.selected.size}</strong> из ${plan.length}</span>
+      <div class="row gap wrap">
+        <button type="button" class="btn ghost small" id="wizardSelectRecommendedBtn">Рекомендуемые</button>
+        <button type="button" class="btn ghost small" id="wizardSelectAllBtn">Все</button>
+        <button type="button" class="btn ghost small" id="wizardClearModsBtn">Снять все</button>
+      </div>
+    </div>
+    <div class="wizard-mod-groups">${groupsHtml}</div>
+  `;
+}
+
+function wizardInstallItemsView() {
+  return (wizardState.installItems || []).map((m) => {
+    const p = wizardState.progress.get(m.slug);
+    return {
+      slug: m.slug,
+      title: (p && p.title) || m.title || m.slug,
+      status: (p && p.status) || 'pending',
+      message: (p && p.message) || 'Ожидает установки',
+      versionId: p && p.versionId,
+      fileName: p && p.fileName,
+    };
+  });
+}
+
+function wizardInstallRowHtml(item) {
+  const icons = {
+    pending: '⏳',
+    resolving: '🔍',
+    installing: '⬇️',
+    installed: '✅',
+    skipped: '⚠️',
+    error: '❌',
+  };
+  const labels = {
+    pending: 'В очереди',
+    resolving: 'Поиск версии',
+    installing: 'Установка',
+    installed: 'Установлено',
+    skipped: 'Пропущено',
+    error: 'Ошибка',
+  };
+  const status = item.status || 'pending';
+  const icon = icons[status] || '⏳';
+  const label = labels[status] || status;
+  return `
+    <div class="wizard-install-row status-${wizEsc(status)}" data-install-slug="${wizEsc(item.slug)}">
+      <span class="wizard-install-icon" aria-hidden="true">${icon}</span>
+      <div class="wizard-install-main">
+        <strong>${wizEsc(item.title)}</strong>
+        <span class="muted small">${wizEsc(item.message || '')}</span>
+      </div>
+      <span class="wizard-install-state">${wizEsc(label)}</span>
+    </div>`;
+}
+
+function wizardInstallRowsHtml(items) {
+  if (!items.length) {
+    return `<div class="wizard-install-empty muted small">Моды не выбраны — сборка будет создана без дополнительных модов.</div>`;
+  }
+  return items.map(wizardInstallRowHtml).join('');
+}
+
+function wizardInstallStatusText() {
+  if (wizardState.summary) return 'Готово';
+  if (wizardState.busy) {
+    if (wizardState.installStage) return wizardState.installStage;
+    const items = wizardInstallItemsView();
+    const done = items.filter((i) => ['installed', 'skipped', 'error'].includes(i.status)).length;
+    const active = items.find((i) => ['resolving', 'installing'].includes(i.status));
+    if (active) return `${active.title}: ${active.message || 'установка…'} (${done} из ${items.length})`;
+    return items.length ? `Установка модов: ${done} из ${items.length}` : 'Подготовка сборки…';
+  }
+  if (wizardState.installError) return 'Ошибка';
+  return 'Ожидание запуска';
+}
+
+function wizardInstallProgressPercent(items) {
+  if (wizardState.summary) return 100;
+  if (!items.length) return wizardState.busy ? 10 : 0;
+  const done = items.filter((i) => ['installed', 'skipped', 'error'].includes(i.status)).length;
+  return Math.round((done / items.length) * 100);
+}
+
+function wizardInstallHtml() {
+  const items = wizardInstallItemsView();
+  const active = wizardState.activeInstall;
+  const pct = wizardInstallProgressPercent(items);
+  const s = wizardState.summary;
+  let html = `
+    <div class="wizard-install-head">
+      <div>
+        <strong>${wizEsc((active && active.name) || wizardState.name || 'Сборка')}</strong>
+        <p class="muted small" id="wizardInstallStatus">${wizEsc(wizardInstallStatusText())}</p>
+      </div>
+      <span class="chip">${wizEsc(loaderName((active && active.loader) || wizardState.loader))}${active && active.gameVersion ? ' · ' + wizEsc(active.gameVersion) : ''}</span>
+    </div>
+    <div class="progress-bar compact wizard-install-bar"><div class="progress-fill" id="wizardInstallProgressFill" style="width:${pct}%"></div></div>`;
+  if (wizardState.javaWarning) {
+    html += `<div class="notice info wizard-install-warning">Java не подготовлена заранее: ${wizEsc(wizardState.javaWarning)}. Она скачается при первом запуске.</div>`;
+  }
+  if (wizardState.installError) {
+    html += `<div class="notice error wizard-install-error"><strong>Не удалось завершить установку.</strong><p class="small">${wizEsc(wizardState.installError)}</p></div>`;
+  }
+  if (s) {
+    html += `
+      <div class="wizard-summary-grid">
+        <div class="wizard-summary-card installed"><span class="muted small">Установлено</span><strong>${Number(s.installed) || 0}</strong></div>
+        <div class="wizard-summary-card skipped"><span class="muted small">Пропущено</span><strong>${Number(s.skipped) || 0}</strong></div>
+        <div class="wizard-summary-card failed"><span class="muted small">Ошибки</span><strong>${Number(s.failed) || 0}</strong></div>
+      </div>`;
+  }
+  html += `<div class="wizard-install-list" id="wizardInstallList">${wizardInstallRowsHtml(items)}</div>`;
+  if (s) {
+    html += `<div class="notice ok wizard-install-done">Сборка «${wizEsc((active && active.name) || wizardState.name)}» создана и выбрана активной.${s.skipped ? ' Пропущенные моды можно найти и установить вручную во вкладке «Контент».' : ''}</div>`;
+  }
+  return html;
+}
+
+function updateWizardInstallDom() {
+  if (!wizardState.open || wizardState.step !== 4) return;
+  const items = wizardInstallItemsView();
+  const list = document.getElementById('wizardInstallList');
+  if (list) list.innerHTML = wizardInstallRowsHtml(items);
+  const fill = document.getElementById('wizardInstallProgressFill');
+  if (fill) fill.style.width = `${wizardInstallProgressPercent(items)}%`;
+  const status = document.getElementById('wizardInstallStatus');
+  if (status) status.textContent = wizardInstallStatusText();
+}
+
+function wizardSetStage(text) {
+  wizardState.installStage = text || '';
+  if (!wizardState.open || wizardState.step !== 4) return;
+  const status = document.getElementById('wizardInstallStatus');
+  if (status) status.textContent = wizardInstallStatusText();
+}
+
+function updateWizardFooter() {
+  const back = $('wizardBackBtn');
+  const next = $('wizardNextBtn');
+  const quick = $('wizardQuickBtn');
+  if (!back || !next || !quick) return;
+  const step = wizardState.step;
+  const busy = wizardState.busy;
+  const summaryReady = step === 4 && !!wizardState.summary;
+  const canBack = !busy && step > 0 && !(step === 4 && (summaryReady || !!wizardState.createdProfileId));
+  back.hidden = !canBack;
+  back.disabled = busy;
+  quick.hidden = step === 4;
+  quick.disabled = busy;
+  next.hidden = false;
+  if (busy) {
+    next.disabled = true;
+    next.textContent = 'Установка…';
+  } else if (step === 0) {
+    next.disabled = false;
+    next.textContent = 'Далее';
+  } else if (step === 1) {
+    next.disabled = !wizardState.specs;
+    next.textContent = 'Далее';
+  } else if (step === 2) {
+    next.disabled = false;
+    next.textContent = 'Далее';
+  } else if (step === 3) {
+    const loading = wizardState.planLoadingKey === wizardPlanKey() || wizardState.planKey !== wizardPlanKey();
+    next.disabled = loading && !wizardState.planError;
+    next.textContent = `Создать сборку (${wizardState.selected.size})`;
+  } else if (summaryReady) {
+    next.disabled = false;
+    next.textContent = 'Открыть сборку';
+  } else if (wizardState.installError) {
+    next.disabled = false;
+    next.textContent = 'Повторить';
+  } else {
+    next.disabled = true;
+    next.textContent = 'Установка…';
+  }
+}
+
+function syncWizardModSelectionDom() {
+  if (!wizardState.open) return;
+  document.querySelectorAll('#wizardBody input[data-wizard-mod]').forEach((el) => {
+    const on = wizardState.selected.has(el.dataset.wizardMod);
+    el.checked = on;
+    const row = el.closest('.wizard-mod-row');
+    if (row) row.classList.toggle('selected', on);
+  });
+  const count = document.getElementById('wizardSelectedCount');
+  if (count) count.textContent = String(wizardState.selected.size);
+  updateWizardFooter();
+}
+
+function renderWizard() {
+  if (!wizardState.open) return;
+  const step = wizardState.step;
+  if (step === 3) ensureWizardPlan();
+  const stepLabel = $('wizardStepLabel');
+  if (stepLabel) {
+    stepLabel.textContent = `Шаг ${step + 1} из ${WIZARD_STEPS.length} · ${WIZARD_STEPS[step]}`;
+  }
+  const stepsEl = $('wizardSteps');
+  if (stepsEl) {
+    stepsEl.innerHTML = WIZARD_STEPS.map(
+      (label, i) => `
+        <span class="wizard-step-dot${i === step ? ' active' : ''}${i < step ? ' done' : ''}">
+          <span class="wizard-step-num">${i < step ? '✓' : i + 1}</span>
+          <span class="wizard-step-name">${wizEsc(label)}</span>
+        </span>`
+    ).join('');
+  }
+  const body = $('wizardBody');
+  if (!body) return;
+  body.className = `modal-body wizard-body wizard-step-${step}`;
+  if (step === 0) {
+    body.innerHTML = wizardGoalHtml();
+    body.querySelectorAll('[data-wizard-goal]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const goal = btn.dataset.wizardGoal;
+        if (!goal || wizardState.busy) return;
+        wizardState.goal = goal;
+        if (!wizardState.nameTouched) wizardState.name = wizardDefaultName(goal);
+        wizardInvalidatePlan();
+        renderWizard();
+      });
+    });
+  } else if (step === 1) {
+    body.innerHTML = wizardHardwareHtml();
+    const retry = document.getElementById('wizardSpecsRetryBtn');
+    if (retry) {
+      retry.addEventListener('click', () => {
+        wizardLoadSpecs(true).catch(() => {});
+      });
+    }
+    body.querySelectorAll('[data-wizard-tier]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tier = btn.dataset.wizardTier;
+        if (!tier || wizardState.busy) return;
+        wizardState.tier = tier;
+        wizardState.tierTouched = !(wizardState.specs && wizardState.specs.tier === tier);
+        wizardInvalidatePlan();
+        renderWizard();
+      });
+    });
+  } else if (step === 2) {
+    body.innerHTML = wizardParamsHtml();
+    const nameInput = document.getElementById('wizardNameInput');
+    if (nameInput) {
+      nameInput.addEventListener('input', () => {
+        wizardState.name = nameInput.value;
+        wizardState.nameTouched = nameInput.value.trim().length > 0;
+        if (wizardState.formError) {
+          wizardState.formError = null;
+          const err = document.getElementById('wizardFormError');
+          if (err) err.hidden = true;
+        }
+      });
+    }
+    const versionSelect = document.getElementById('wizardVersionSelect');
+    if (versionSelect) {
+      versionSelect.addEventListener('change', () => {
+        wizardState.gameVersion = versionSelect.value;
+        wizardInvalidatePlan();
+      });
+    }
+    const loaderSelect = document.getElementById('wizardLoaderSelect');
+    if (loaderSelect) {
+      loaderSelect.addEventListener('change', () => {
+        wizardState.loader = loaderSelect.value;
+        wizardInvalidatePlan();
+      });
+    }
+    const ramInput = document.getElementById('wizardRamInput');
+    if (ramInput) {
+      ramInput.addEventListener('input', () => {
+        const n = parseInt(ramInput.value, 10);
+        wizardState.maxMemory = Number.isFinite(n) ? n : NaN;
+        wizardState.maxMemoryTouched = true;
+        if (wizardState.formError) {
+          wizardState.formError = null;
+          const err = document.getElementById('wizardFormError');
+          if (err) err.hidden = true;
+        }
+      });
+    }
+    const recBtn = document.getElementById('wizardRecRamBtn');
+    if (recBtn) {
+      recBtn.addEventListener('click', () => {
+        const rec = wizardState.specs && wizardState.specs.recommendedRamMb;
+        wizardState.maxMemory = Number(rec) || 4096;
+        wizardState.maxMemoryTouched = false;
+        if (wizardState.formError) wizardState.formError = null;
+        renderWizard();
+      });
+    }
+    const sep = document.getElementById('wizardSeparateDir');
+    if (sep) {
+      sep.addEventListener('change', () => {
+        wizardState.separateDir = sep.checked;
+      });
+    }
+  } else if (step === 3) {
+    body.innerHTML = wizardModsHtml();
+    body.querySelectorAll('input[data-wizard-mod]').forEach((el) => {
+      el.addEventListener('change', () => {
+        const slug = el.dataset.wizardMod;
+        if (!slug) return;
+        if (el.checked) wizardState.selected.add(slug);
+        else wizardState.selected.delete(slug);
+        const row = el.closest('.wizard-mod-row');
+        if (row) row.classList.toggle('selected', el.checked);
+        const count = document.getElementById('wizardSelectedCount');
+        if (count) count.textContent = String(wizardState.selected.size);
+        updateWizardFooter();
+      });
+    });
+    const selectRecommended = document.getElementById('wizardSelectRecommendedBtn');
+    if (selectRecommended) {
+      selectRecommended.addEventListener('click', () => {
+        wizardState.selected = new Set(
+          (wizardState.plan || []).filter((m) => m.recommended).map((m) => m.slug)
+        );
+        syncWizardModSelectionDom();
+      });
+    }
+    const selectAll = document.getElementById('wizardSelectAllBtn');
+    if (selectAll) {
+      selectAll.addEventListener('click', () => {
+        wizardState.selected = new Set((wizardState.plan || []).map((m) => m.slug));
+        syncWizardModSelectionDom();
+      });
+    }
+    const clearAll = document.getElementById('wizardClearModsBtn');
+    if (clearAll) {
+      clearAll.addEventListener('click', () => {
+        wizardState.selected = new Set();
+        syncWizardModSelectionDom();
+      });
+    }
+    const retryPlan = document.getElementById('wizardPlanRetryBtn');
+    if (retryPlan) {
+      retryPlan.addEventListener('click', () => {
+        wizardState.planError = null;
+        wizardState.planErrorKey = null;
+        wizardState.planSeq += 1;
+        ensureWizardPlan();
+      });
+    }
+  } else if (step === 4) {
+    body.innerHTML = wizardInstallHtml();
+  }
+  updateWizardFooter();
+}
+
+function validateWizardParams() {
+  const name = String(wizardState.name || '').trim();
+  if (!name) {
+    wizardState.formError = 'Укажите название сборки.';
+    return false;
+  }
+  if (name.length > 60) {
+    wizardState.formError = 'Название сборки слишком длинное (максимум 60 символов).';
+    return false;
+  }
+  if (!wizardState.gameVersion) {
+    wizardState.formError = 'Выберите версию Minecraft. Если список пуст, дождитесь загрузки версий.';
+    return false;
+  }
+  if (!['fabric', 'quilt', 'forge', 'neoforge'].includes(wizardState.loader)) {
+    wizardState.formError = 'Выберите поддерживаемый загрузчик.';
+    return false;
+  }
+  const mem = Number(wizardState.maxMemory);
+  if (!Number.isFinite(mem) || mem < 512 || mem > 32768) {
+    wizardState.formError = 'Максимум ОЗУ должен быть от 512 до 32768 МБ.';
+    return false;
+  }
+  wizardState.formError = null;
+  return true;
+}
+
+function handleModpackProgress(payload) {
+  if (!payload || !payload.slug) return;
+  const slug = payload.slug;
+  const prev = wizardState.progress.get(slug) || {};
+  wizardState.progress.set(slug, {
+    slug,
+    title: payload.title || prev.title || slug,
+    status: payload.status || prev.status || 'pending',
+    message: payload.message || prev.message || '',
+    versionId: payload.versionId || prev.versionId,
+    fileName: payload.fileName || prev.fileName,
+  });
+  if (wizardState.open && wizardState.step === 4) updateWizardInstallDom();
+}
+
+async function wizardRunInstall(active, options = {}) {
+  if (!active || wizardState.busy) return;
+  wizardState.busy = true;
+  wizardState.quick = !!options.fromQuick;
+  wizardState.step = 4;
+  wizardState.summary = null;
+  wizardState.installError = null;
+  wizardState.installStage = '';
+  if (!wizardState.installItems.length && Array.isArray(active.mods) && active.mods.length) {
+    wizardState.installItems = active.mods.map((m) => ({ slug: m.slug, title: m.title }));
+  }
+  renderWizard();
+
+  try {
+    let profileId = wizardState.createdProfileId;
+    if (!profileId) {
+      wizardState.javaWarning = '';
+      wizardSetStage('Подготовка Java…');
+      let javaWarning = '';
+      try {
+        await ensureEditorJava(active.gameVersion, { silent: false });
+      } catch (javaErr) {
+        if (active.loader === 'forge' || active.loader === 'neoforge') {
+          throw new Error(
+            `Не удалось подготовить Java для ${loaderName(active.loader)}: ${errorText(javaErr)}`
+          );
+        }
+        javaWarning = errorText(javaErr);
+      }
+      wizardState.javaWarning = javaWarning;
+
+      const previousIds = new Set((profilesState.profiles || []).map((p) => p.id));
+      let loaderVersion = '';
+      let versionId = active.gameVersion;
+      if (active.loader !== 'vanilla') {
+        wizardSetStage(`Получение версий ${loaderName(active.loader)}…`);
+        let list = [];
+        try {
+          list = await invoke('list_loaders', {
+            loader: active.loader,
+            gameVersion: active.gameVersion,
+          });
+        } catch (err) {
+          throw new Error(`Не удалось получить версии ${loaderName(active.loader)}: ${errorText(err)}`);
+        }
+        loaderCache.set(`${active.loader}:${active.gameVersion}`, list);
+        if (!Array.isArray(list) || !list.length) {
+          throw new Error(`${loaderName(active.loader)} недоступен для Minecraft ${active.gameVersion}.`);
+        }
+        const pick =
+          list.find((l) => l.recommended && l.stable) ||
+          list.find((l) => l.recommended) ||
+          list.find((l) => l.stable) ||
+          list[0];
+        loaderVersion = pick.version;
+        wizardSetStage(`Установка ${loaderName(active.loader)} ${loaderVersion}…`);
+        const res = await invoke('install_loader', {
+          loader: active.loader,
+          gameVersion: active.gameVersion,
+          loaderVersion,
+        });
+        versionId = res.versionId;
+        loaderVersion = res.loaderVersion || loaderVersion;
+        detailsCache.delete(versionId);
+        loaderCache.clear();
+        await loadVersions(false);
+      }
+
+      wizardSetStage('Создание сборки…');
+      const finalName = uniqueWizardName(active.name);
+      active.name = finalName;
+      const profile = {
+        id: '',
+        name: finalName,
+        loader: active.loader,
+        gameVersion: active.gameVersion,
+        versionId,
+        loaderVersion,
+        separateDir: !!active.separateDir,
+        instanceName: finalName,
+        minMemoryMb: 1024,
+        maxMemoryMb: Math.min(32768, Math.max(512, Number(active.maxMemory) || 4096)),
+        width: 0,
+        height: 0,
+        jvmArgs: '',
+        gameArgs: '',
+      };
+      let file = await invoke('save_profile', { profile });
+      const saved = (file.profiles || []).find((p) => !previousIds.has(p.id));
+      if (saved) {
+        file = await invoke('set_active_profile', { id: saved.id });
+        profileId = saved.id;
+        active.name = saved.name || active.name;
+      } else {
+        const byName = (file.profiles || []).find((p) => p.name === finalName);
+        if (byName) profileId = byName.id;
+      }
+      profilesState = file;
+      wizardState.createdProfileId = profileId || null;
+      wizardState.name = active.name;
+      try {
+        onActiveProfileChanged();
+      } catch (_) {}
+      if (!profileId) throw new Error('Не удалось определить id созданной сборки.');
+    }
+
+    wizardSetStage('');
+    const summary = await invoke('install_modpack_mods', {
+      profileId: wizardState.createdProfileId,
+      slugs: active.slugs || [],
+    });
+    if (summary && Array.isArray(summary.items)) {
+      for (const it of summary.items) {
+        const prev = wizardState.progress.get(it.slug) || {};
+        wizardState.progress.set(it.slug, {
+          slug: it.slug,
+          title: it.title || prev.title || it.slug,
+          status: it.status || 'skipped',
+          message: it.message || '',
+          versionId: it.versionId || prev.versionId,
+          fileName: it.fileName || prev.fileName,
+        });
+      }
+    }
+    wizardState.summary = summary || {
+      profileId: wizardState.createdProfileId,
+      installed: 0,
+      skipped: 0,
+      failed: 0,
+      items: [],
+    };
+    wizardState.installStage = 'Готово';
+    wizardState.installError = null;
+    wizardState.busy = false;
+    renderWizard();
+  } catch (err) {
+    wizardState.busy = false;
+    wizardState.installError = errorText(err);
+    wizardState.installStage = 'Ошибка';
+    renderWizard();
+  }
+}
+
+async function startWizardInstall() {
+  if (wizardState.busy) return;
+  if (!validateWizardParams()) {
+    wizardState.step = 2;
+    renderWizard();
+    return;
+  }
+  const plan = Array.isArray(wizardState.plan) ? wizardState.plan : [];
+  const chosen = plan.filter((m) => wizardState.selected.has(m.slug));
+  const name = uniqueWizardName(wizardState.name);
+  const active = {
+    goal: wizardState.goal,
+    tier: wizardState.tier,
+    loader: wizardState.loader,
+    gameVersion: wizardState.gameVersion,
+    name,
+    maxMemory: Number(wizardState.maxMemory) || 4096,
+    separateDir: !!wizardState.separateDir,
+    slugs: chosen.map((m) => m.slug),
+    mods: chosen,
+  };
+  wizardState.activeInstall = active;
+  wizardState.installItems = chosen.map((m) => ({ slug: m.slug, title: m.title }));
+  wizardState.progress = new Map();
+  for (const m of chosen) {
+    wizardState.progress.set(m.slug, {
+      slug: m.slug,
+      title: m.title,
+      status: 'pending',
+      message: 'Ожидает установки',
+    });
+  }
+  wizardState.createdProfileId = null;
+  wizardState.summary = null;
+  wizardState.installError = null;
+  wizardState.javaWarning = '';
+  wizardState.quick = false;
+  wizardState.step = 4;
+  await wizardRunInstall(active);
+}
+
+async function retryWizardInstall() {
+  if (wizardState.busy || !wizardState.activeInstall) return;
+  await wizardRunInstall(wizardState.activeInstall, { fromQuick: wizardState.quick });
+}
+
+async function startWizardQuick() {
+  if (wizardState.busy) return;
+  wizardState.quick = true;
+  wizardState.busy = true;
+  wizardState.step = 4;
+  wizardState.summary = null;
+  wizardState.installError = null;
+  wizardState.createdProfileId = null;
+  wizardState.installItems = [];
+  wizardState.progress = new Map();
+  wizardState.activeInstall = null;
+  wizardState.javaWarning = '';
+  wizardState.installStage = 'Определение характеристик компьютера…';
+  renderWizard();
+  try {
+    let specs = wizardState.specs || wizardSpecsCache;
+    if (!specs) specs = await wizardLoadSpecs();
+    wizardState.specs = specs;
+    const tier = specs.tier || wizardState.tier || 'mid';
+    if (!wizardState.tierTouched) wizardState.tier = tier;
+    if (!wizardState.maxMemoryTouched) wizardState.maxMemory = specs.recommendedRamMb || 4096;
+    if (!(versionsState.versions || []).length) await loadVersions(false);
+    const visible = visibleUiVersions();
+    const latest = visible.find((v) => v.id === versionsState.latestRelease) || visible[0];
+    if (!latest) throw new Error('Не удалось определить последнюю версию Minecraft.');
+    wizardSetStage('Подбор оптимизаторов…');
+    const mods = await invoke('plan_modpack', { goal: 'solo', tier, loader: 'fabric' });
+    const chosen = (Array.isArray(mods) ? mods : []).filter((m) => m.category === 'performance');
+    const name = uniqueWizardName(`Автооптимизация · ${wizardTierTitle(tier)}`);
+    const active = {
+      goal: 'solo',
+      tier,
+      loader: 'fabric',
+      gameVersion: latest.id,
+      name,
+      maxMemory: Math.min(32768, Math.max(512, Number(specs.recommendedRamMb) || 4096)),
+      separateDir: true,
+      slugs: chosen.map((m) => m.slug),
+      mods: chosen,
+    };
+    wizardState.goal = 'solo';
+    wizardState.tier = tier;
+    wizardState.loader = 'fabric';
+    wizardState.gameVersion = latest.id;
+    wizardState.name = name;
+    wizardState.maxMemory = active.maxMemory;
+    wizardState.separateDir = true;
+    wizardState.activeInstall = active;
+    wizardState.installItems = chosen.map((m) => ({ slug: m.slug, title: m.title }));
+    wizardState.progress = new Map();
+    for (const m of chosen) {
+      wizardState.progress.set(m.slug, {
+        slug: m.slug,
+        title: m.title,
+        status: 'pending',
+        message: 'Ожидает установки',
+      });
+    }
+    wizardState.busy = false;
+    await wizardRunInstall(active, { fromQuick: true });
+  } catch (err) {
+    wizardState.busy = false;
+    wizardState.installError = errorText(err);
+    wizardState.installStage = 'Ошибка';
+    renderWizard();
+  }
+}
+
+function finishWizardAndOpen() {
+  const id =
+    wizardState.createdProfileId ||
+    (wizardState.summary && wizardState.summary.profileId) ||
+    null;
+  closeModpackWizard(true);
+  if (id && profilesState.profiles.some((p) => p.id === id)) {
+    try {
+      onActiveProfileChanged();
+    } catch (_) {}
+    openBuildDetail(id);
+  }
+}
+
+if ($('buildsWizardBtn')) {
+  $('buildsWizardBtn').addEventListener('click', openModpackWizard);
+}
+if ($('wizardCloseBtn')) {
+  $('wizardCloseBtn').addEventListener('click', () => closeModpackWizard());
+}
+if ($('wizardBackBtn')) {
+  $('wizardBackBtn').addEventListener('click', () => {
+    if (wizardState.busy || wizardState.step <= 0) return;
+    if (wizardState.step === 4) {
+      wizardState.installError = null;
+      wizardState.summary = null;
+      wizardState.installStage = '';
+      wizardState.step = wizardState.createdProfileId ? 3 : wizardState.quick ? 0 : 3;
+      if (wizardState.step === 3) ensureWizardPlan();
+    } else {
+      wizardState.step -= 1;
+    }
+    renderWizard();
+  });
+}
+if ($('wizardNextBtn')) {
+  $('wizardNextBtn').addEventListener('click', async () => {
+    if (wizardState.busy) return;
+    const step = wizardState.step;
+    if (step === 0) {
+      wizardState.step = 1;
+      renderWizard();
+      if (!wizardState.specs) wizardLoadSpecs().catch(() => {});
+      return;
+    }
+    if (step === 1) {
+      if (!wizardState.specs) {
+        if (wizardState.specsError) {
+          wizardLoadSpecs(true).catch(() => {});
+        } else {
+          toast('Подождите, идёт определение характеристик компьютера…');
+        }
+        return;
+      }
+      wizardState.step = 2;
+      renderWizard();
+      return;
+    }
+    if (step === 2) {
+      if (!validateWizardParams()) {
+        renderWizard();
+        return;
+      }
+      wizardState.step = 3;
+      renderWizard();
+      return;
+    }
+    if (step === 3) {
+      await startWizardInstall();
+      return;
+    }
+    if (step === 4) {
+      if (wizardState.summary) {
+        finishWizardAndOpen();
+      } else if (wizardState.installError) {
+        await retryWizardInstall();
+      }
+    }
+  });
+}
+if ($('wizardQuickBtn')) {
+  $('wizardQuickBtn').addEventListener('click', () => {
+    startWizardQuick();
+  });
+}
+if ($('modpackWizard')) {
+  $('modpackWizard').addEventListener('click', (e) => {
+    if (e.target === $('modpackWizard')) closeModpackWizard();
+  });
+}
+
+listen('modpack:progress', (event) => {
+  handleModpackProgress(event && event.payload);
 });
 
 // ---------------------------------------------------------------------------
@@ -8346,6 +9848,32 @@ async function refreshCurrentViewData() {
   }
 }
 
+function openBuildContentTab(profile, tabKey) {
+  if (!profile) return;
+  const def = CONTENT_GROUPS.find((g) => g.key === tabKey);
+  const hasLoader = !!(profile.loader && profile.loader !== 'vanilla');
+  if (def && def.needsLoader && !hasLoader) {
+    toast('В этой сборке нет загрузчика — моды не используются.', 'error');
+    return;
+  }
+  selectedBuildId = profile.id;
+  const ui = getBuildUi(profile.id);
+  ui.tab = tabKey;
+  setView('builds');
+  renderBuildsView();
+}
+
+function openProfileFromPalette(id) {
+  const profile = (profilesState.profiles || []).find((p) => p.id === id);
+  if (!profile) return;
+  selectedBuildId = profile.id;
+  const ui = getBuildUi(profile.id);
+  const hasLoader = !!(profile.loader && profile.loader !== 'vanilla');
+  if (!hasLoader && ui.tab === 'mods') ui.tab = 'resourcePacks';
+  setView('builds');
+  renderBuildsView();
+}
+
 async function activateProfileFromPalette(id) {
   try {
     profilesState = await invoke('set_active_profile', { id });
@@ -8419,10 +9947,40 @@ function paletteCommands() {
       run: () => openBuildExtraTab(profile, 'backups'),
     });
     list.push({
+      group: 'Игра', icon: '🌐', title: 'Серверы активной сборки',
+      keywords: 'servers server серверы сервер',
+      hint: 'Открыть вкладку «Серверы»',
+      run: () => openBuildExtraTab(profile, 'servers'),
+    });
+    list.push({
       group: 'Игра', icon: '🌍', title: 'Миры активной сборки',
       keywords: 'worlds saves миры',
       hint: 'Открыть вкладку «Миры»',
       run: () => openBuildExtraTab(profile, 'worlds'),
+    });
+    list.push({
+      group: 'Игра', icon: '📸', title: 'Скриншоты активной сборки',
+      keywords: 'screenshots screenshots скриншоты',
+      hint: 'Открыть вкладку «Скриншоты»',
+      run: () => openBuildExtraTab(profile, 'screenshots'),
+    });
+    list.push({
+      group: 'Игра', icon: '🧩', title: 'Моды активной сборки',
+      keywords: 'mods content моды',
+      hint: 'Открыть вкладку «Моды»',
+      run: () => openBuildContentTab(profile, 'mods'),
+    });
+    list.push({
+      group: 'Игра', icon: '🎨', title: 'Ресурспаки активной сборки',
+      keywords: 'resourcepacks textures ресурспаки',
+      hint: 'Открыть вкладку «Ресурспаки»',
+      run: () => openBuildContentTab(profile, 'resourcePacks'),
+    });
+    list.push({
+      group: 'Игра', icon: '✨', title: 'Шейдеры активной сборки',
+      keywords: 'shaders шейдеры',
+      hint: 'Открыть вкладку «Шейдеры»',
+      run: () => openBuildContentTab(profile, 'shaders'),
     });
   }
 
@@ -8431,8 +9989,8 @@ function paletteCommands() {
       group: 'Сборки', icon: '🎮',
       title: `Открыть сборку «${p.name || profileTitle(p) || p.id}»`,
       keywords: `${p.name || ''} ${profileTitle(p) || ''} ${p.id}`,
-      hint: p.id === profilesState.activeId ? 'Активная сборка' : `Сделать активной · ${profileTitle(p)}`,
-      run: () => activateProfileFromPalette(p.id),
+      hint: `${p.id === profilesState.activeId ? 'Активная сборка' : profileTitle(p)} · открыть экран сборки`,
+      run: () => openProfileFromPalette(p.id),
     });
   }
 
@@ -8459,6 +10017,12 @@ function paletteCommands() {
     keywords: 'refresh reload обновить',
     hint: 'Перечитать данные открытого раздела',
     run: () => refreshCurrentViewData(),
+  });
+  list.push({
+    group: 'Инструменты', icon: '⬆️', title: 'Проверить обновления',
+    keywords: 'update updates обновление обновления',
+    hint: 'Проверить новые версии Vibauncher на GitHub Releases',
+    run: () => checkForUpdates(true),
   });
   list.push({
     group: 'Оформление', icon: '🌗', title: 'Переключить тему',
@@ -8582,7 +10146,7 @@ function renderPalette() {
     });
   }
   if ($('paletteHint')) {
-    $('paletteHint').textContent = `Команд: ${paletteItems.length} • ↑↓ — выбор · Enter — выполнить · Esc — закрыть`;
+    $('paletteHint').textContent = `Команд: ${paletteItems.length} • ↑↓ выбор · Enter выполнить · Esc закрыть · Ctrl+1–4 разделы · Ctrl+N сборка`;
   }
   updatePaletteActive();
 }
@@ -8655,21 +10219,64 @@ if ($('commandPalette')) {
   });
 }
 
+function isEditableTarget(target) {
+  if (!target || !(target instanceof Element)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
 document.addEventListener('keydown', (e) => {
   if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-  if (e.code !== 'KeyK' && String(e.key).toLowerCase() !== 'k') return;
-  e.preventDefault();
-  const palette = $('commandPalette');
-  if (palette && !palette.hidden) {
-    closeCommandPalette();
+  const key = String(e.key || '').toLowerCase();
+
+  // Ctrl+K — command palette (works even while typing).
+  if (e.code === 'KeyK' || key === 'k') {
+    e.preventDefault();
+    const palette = $('commandPalette');
+    if (palette && !palette.hidden) {
+      closeCommandPalette();
+      return;
+    }
+    const blockedPalette = [
+      'dialogModal', 'profileModal', 'accountModal', 'versionsModal',
+      'buildChooserModal', 'tileCustomizeModal', 'logModal', 'onboardingModal',
+      'modpackWizard',
+    ];
+    if (blockedPalette.some((id) => $(id) && !$(id).hidden)) return;
+    openCommandPalette();
     return;
   }
-  const blocked = [
+
+  // Remaining hotkeys: ignore when a modal/palette is open or the user types.
+  const paletteOpen = $('commandPalette') && !$('commandPalette').hidden;
+  const anyModalOpen = [
     'dialogModal', 'profileModal', 'accountModal', 'versionsModal',
     'buildChooserModal', 'tileCustomizeModal', 'logModal', 'onboardingModal',
-  ];
-  if (blocked.some((id) => $(id) && !$(id).hidden)) return;
-  openCommandPalette();
+    'modpackWizard',
+  ].some((id) => $(id) && !$(id).hidden);
+  if (paletteOpen || anyModalOpen || isEditableTarget(e.target)) return;
+
+  if (e.code === 'Digit1' || e.code === 'Numpad1') {
+    e.preventDefault();
+    setView('builds');
+  } else if (e.code === 'Digit2' || e.code === 'Numpad2') {
+    e.preventDefault();
+    openGlobalContent();
+  } else if (e.code === 'Digit3' || e.code === 'Numpad3') {
+    e.preventDefault();
+    setView('stats');
+  } else if (e.code === 'Digit4' || e.code === 'Numpad4') {
+    e.preventDefault();
+    setView('settings');
+  } else if (e.code === 'KeyN' || key === 'n') {
+    e.preventDefault();
+    setView('builds');
+    openEditor(null, {});
+  } else if (e.code === 'Comma' || key === ',') {
+    e.preventDefault();
+    setView('settings');
+  }
 });
 
 // --- First-run onboarding wizard -------------------------------------------
@@ -8965,7 +10572,7 @@ let updateProgressUnlisten = null;
 function updateCurrentVersionText() {
   const tag = $('versionTag') && $('versionTag').textContent;
   if (tag) return String(tag).trim().replace(/^v/i, '');
-  return ($('readmeVersion') && $('readmeVersion').textContent) || '0.8.0';
+  return ($('readmeVersion') && $('readmeVersion').textContent) || '0.9.0';
 }
 
 function setUpdateStatus(kind, text) {
@@ -9161,6 +10768,8 @@ document.addEventListener('keydown', (e) => {
     closeVersionsModal();
   } else if (!$('profileModal').hidden) {
     closeEditor();
+  } else if ($('modpackWizard') && !$('modpackWizard').hidden) {
+    closeModpackWizard();
   } else if ($('onboardingModal') && !$('onboardingModal').hidden) {
     finishOnboarding();
   }
@@ -9195,8 +10804,8 @@ async function applyAppVersion() {
       version = await appApi.getVersion();
     }
   } catch (_) {}
-  version = String(version || '0.8.0').trim().replace(/^v/i, '');
-  if (!version) version = '0.8.0';
+  version = String(version || '0.9.0').trim().replace(/^v/i, '');
+  if (!version) version = '0.9.0';
   const tag = $('versionTag');
   if (tag) tag.textContent = `v${version}`;
   const readme = $('readmeVersion');

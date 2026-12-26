@@ -165,6 +165,7 @@
               <button type="button" class="btn ghost small" id="buildsLogsBtn" title="Открыть окно логов">Логи</button>
               <button type="button" class="btn ghost small" id="buildsRefreshBtn">Обновить</button>
               <button type="button" class="btn tonal small" id="buildsImportBtn">Импорт .mrpack / .zip</button>
+              <button type="button" class="btn tonal small" id="buildsWizardBtn">✨ Подобрать сборку</button>
               <button type="button" class="btn primary small" id="buildsNewBtn">Новая сборка</button>
             </div>
           </header>
@@ -459,10 +460,7 @@
                   <option value="mono">Mono — системный моноширинный</option>
                 </select>
                 <span class="font-samples" aria-hidden="true">
-                  <span class="font-sample" data-font-sample="nothing" style="font-family: 'Ndot55', sans-serif">NOTHING 26.4.1</span>
-                  <span class="font-sample" data-font-sample="rubik" style="font-family: 'Viba Rubik', sans-serif">Сборки и моды</span>
-                  <span class="font-sample" data-font-sample="jetbrains" style="font-family: 'Viba JetBrains Mono', monospace">Fabric 0.20.1</span>
-                  <span class="font-sample" data-font-sample="pixel" style="font-family: 'Viba Press Start', monospace">PLAY</span>
+                  <span class="font-preview" id="fontPreview">Сборки и моды · Fabric 0.20.1 · PLAY · 26.4.1</span>
                 </span>
               </label>
 
@@ -666,6 +664,21 @@
               <p class="small files-check-summary" id="filesCheckSummary"></p>
               <div id="filesReport" class="files-report"></div>
             </div>
+            <div class="cache-row row gap wrap">
+              <button type="button" class="btn tonal small" id="clearContentCacheBtn">
+                🧹 Очистить кэш контента
+              </button>
+              <span class="muted small" id="contentCacheHint">
+                Удалит кэш метаданных Modrinth и каталога — следующий поиск загрузит данные заново.
+              </span>
+            </div>
+            <label class="switch-row compact compat-check-row">
+              <span>
+                <strong>Проверять совместимость модов перед запуском</strong>
+                <small class="muted">Перед стартом сборки с модами искать критические конфликты и спрашивать, запускать ли игру</small>
+              </span>
+              <input type="checkbox" class="switch" id="setCompatCheck" />
+            </label>
           </section>
 
           <section class="card settings-card updates-card" id="updatesCard">
@@ -730,7 +743,7 @@
                 копии миров и настроек, проверять целостность файлов, показывать статистику и
                 сворачиваться в системный трей, а также менять оформление в стиле Material You.
               </p>
-              <span class="muted small">Версия <span id="readmeVersion">0.8.0</span></span>
+              <span class="muted small">Версия <span id="readmeVersion">0.9.0</span></span>
             </div>
           </section>
         </section>
@@ -805,6 +818,15 @@
               <span class="field-label">Макс. ОЗУ, МБ</span>
               <input type="number" class="input" id="pfMaxMem" min="256" step="256" />
             </label>
+            <div class="field span-2 ram-rec-row">
+              <div class="row gap wrap">
+                <span class="muted small" id="pfSystemRam">ОЗУ системы: определяется…</span>
+                <button type="button" class="btn tonal small" id="pfRecommendRamBtn" disabled>
+                  ✨ Рекомендовать
+                </button>
+                <span class="muted small" id="pfRamHint"></span>
+              </div>
+            </div>
             <label class="field">
               <span class="field-label">Ширина окна (0 — по умолчанию)</span>
               <input type="number" class="input" id="pfWidth" min="0" />
@@ -1226,6 +1248,27 @@
         <div class="modal-foot">
           <button type="button" class="btn ghost" id="dialogCancelBtn">Отмена</button>
           <button type="button" class="btn primary" id="dialogOkBtn">ОК</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================== Мастер подбора сборки ============================== -->
+    <div class="modal-backdrop wizard-backdrop" id="modpackWizard" hidden>
+      <div class="modal-card wizard-card" role="dialog" aria-modal="true" aria-labelledby="wizardTitle">
+        <div class="modal-head wizard-head">
+          <div>
+            <h2 id="wizardTitle">✨ Подобрать сборку</h2>
+            <p class="muted small" id="wizardStepLabel"></p>
+          </div>
+          <button type="button" class="icon-btn" id="wizardCloseBtn" title="Закрыть">✕</button>
+        </div>
+        <div class="wizard-steps" id="wizardSteps" aria-hidden="true"></div>
+        <div class="modal-body wizard-body" id="wizardBody"></div>
+        <div class="modal-foot wizard-foot">
+          <button type="button" class="btn ghost" id="wizardBackBtn">Назад</button>
+          <span class="wizard-foot-spacer"></span>
+          <button type="button" class="btn tonal" id="wizardQuickBtn">⚡ Автооптимизация по железу</button>
+          <button type="button" class="btn primary" id="wizardNextBtn">Далее</button>
         </div>
       </div>
     </div>

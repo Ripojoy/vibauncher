@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod auth;
 pub mod backups;
+pub mod compat;
 pub mod content;
 pub mod crashes;
 pub mod ely;
@@ -9,6 +10,7 @@ pub mod java;
 pub mod launcher;
 pub mod maintenance;
 pub mod models;
+pub mod modpack;
 pub mod mods;
 pub mod natives;
 pub mod profiles;
@@ -2042,6 +2044,38 @@ async fn play_game(
     }
 
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
+
+    // Optional pre-launch backup (automatic backups rotate separately from manual ones).
+    if let Ok(dir) = data_dir(&app) {
+        let launch_settings = settings::load_settings(&dir);
+        if launch_settings.auto_backup_before_launch {
+            emit_progress(&app, "backup", "Резервная копия перед запуском…");
+            let backup_profile = profile.clone();
+            let backup_instance = instance_dir.clone();
+            let backup_scope = launch_settings.auto_backup_scope.clone();
+            let keep = launch_settings.backup_keep;
+            let backup_result = tokio::task::spawn_blocking(move || {
+                backups::create_auto_backup(&dir, &backup_instance, &backup_profile, &backup_scope, keep)
+            })
+            .await;
+            match backup_result {
+                Ok(Ok(entry)) => {
+                    push_log(&app, &state, format!("Автобэкап перед запуском: {}", entry.name));
+                }
+                Ok(Err(err)) => {
+                    let warning = format!("Автобэкап перед запуском не создан: {err}");
+                    push_log(&app, &state, warning.clone());
+                    let _ = app.emit("game:notice", warning);
+                }
+                Err(err) => {
+                    let warning = format!("Автобэкап перед запуском не создан: {err}");
+                    push_log(&app, &state, warning.clone());
+                    let _ = app.emit("game:notice", warning);
+                }
+            }
+        }
+    }
+
     let options = launcher::LaunchOptions {
         version_id: version.clone(),
         instance_dir,
@@ -2295,6 +2329,103 @@ async fn repair_game_files(
         .map_err(|e| format!("Не удалось проверить файлы игры: {e}"))
 }
 
+#[tauri::command]
+fn clear_content_cache(app: AppHandle) -> Result<u64, String> {
+    let dir = data_dir(&app)?;
+    Ok(maintenance::clear_content_cache(&dir))
+}
+
+#[tauri::command]
+fn get_system_memory() -> Result<u64, String> {
+    system_total_memory_bytes()
+}
+
+#[tauri::command]
+async fn check_profile_compat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+) -> Result<compat::CompatReport, String> {
+    let game_dir = default_game_dir(&app);
+    let profile = resolve_profile(&app, profile_id.as_deref());
+    let instance_dir = profiles::instance_dir(&game_dir, &profile);
+    Ok(compat::check_profile_compat(&state.http, &instance_dir, &profile).await)
+}
+
+#[tauri::command]
+fn get_system_specs() -> modpack::SystemSpecs {
+    modpack::detect_system_specs()
+}
+
+#[tauri::command]
+fn plan_modpack(
+    goal: String,
+    tier: String,
+    loader: String,
+) -> Result<Vec<modpack::CatalogMod>, String> {
+    modpack::plan_modpack(&goal, &tier, &loader)
+}
+
+#[tauri::command]
+async fn install_modpack_mods(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    profile_id: String,
+    slugs: Vec<String>,
+) -> Result<modpack::ModpackInstallSummary, String> {
+    let game_dir = default_game_dir(&app);
+    let dir = data_dir(&app)?;
+    let profile = resolve_profile(&app, Some(&profile_id));
+    let instance_dir = profiles::instance_dir(&game_dir, &profile);
+    let app_event = app.clone();
+    let on_event = move |payload: modpack::ModpackProgressPayload| {
+        let _ = app_event.emit("modpack:progress", payload);
+    };
+    let app_content = app.clone();
+    let on_content = move |payload: ContentProgressPayload| {
+        let _ = app_content.emit("content:progress", payload);
+    };
+    Ok(modpack::install_mods(
+        &state.http,
+        &game_dir,
+        &dir,
+        &instance_dir,
+        &profile.id,
+        &profile.loader,
+        &profile.game_version,
+        &slugs,
+        &on_event,
+        &on_content,
+    )
+    .await)
+}
+
+#[cfg(target_os = "windows")]
+fn system_total_memory_bytes() -> Result<u64, String> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        dwMemoryLoad: 0,
+        ullTotalPhys: 0,
+        ullAvailPhys: 0,
+        ullTotalPageFile: 0,
+        ullAvailPageFile: 0,
+        ullTotalVirtual: 0,
+        ullAvailVirtual: 0,
+        ullAvailExtendedVirtual: 0,
+    };
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    if ok == 0 {
+        return Err("Не удалось определить объём оперативной памяти.".to_string());
+    }
+    Ok(status.ullTotalPhys)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_total_memory_bytes() -> Result<u64, String> {
+    Err("Определение ОЗУ поддерживается только в Windows.".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // Backups (idea 5)
 // ---------------------------------------------------------------------------
@@ -2509,6 +2640,12 @@ pub fn run() {
             delete_crash,
             get_storage_report,
             open_storage_folder,
+            clear_content_cache,
+            get_system_memory,
+            check_profile_compat,
+            get_system_specs,
+            plan_modpack,
+            install_modpack_mods,
             check_game_files,
             repair_game_files,
             list_backups,

@@ -52,6 +52,15 @@ pub struct AppSettings {
     pub background_dim: u8,
     /// Wallpaper blur radius in logical pixels (0..=24).
     pub background_blur: u8,
+    /// Create a backup automatically before every game launch.
+    pub auto_backup_before_launch: bool,
+    /// Scope of automatic backups: "light" or "full".
+    pub auto_backup_scope: String,
+    /// How many automatic backups to keep per build (1..=20).
+    pub backup_keep: u8,
+    /// Run the mod compatibility check before launching a modded build.
+    #[serde(default)]
+    pub compat_check_before_launch: bool,
 }
 
 impl Default for AppSettings {
@@ -76,6 +85,10 @@ impl Default for AppSettings {
             background_preset: "none".to_string(),
             background_dim: 18,
             background_blur: 0,
+            auto_backup_before_launch: false,
+            auto_backup_scope: "light".to_string(),
+            backup_keep: 5,
+            compat_check_before_launch: false,
         }
     }
 }
@@ -144,6 +157,11 @@ fn normalized(mut settings: AppSettings) -> AppSettings {
     }
     settings.background_dim = settings.background_dim.min(80);
     settings.background_blur = settings.background_blur.min(24);
+    settings.auto_backup_scope = match settings.auto_backup_scope.trim().to_ascii_lowercase().as_str() {
+        "full" => "full".to_string(),
+        _ => "light".to_string(),
+    };
+    settings.backup_keep = settings.backup_keep.clamp(1, 20);
     settings.game_dir = settings.game_dir.trim().to_string();
     settings
 }
@@ -210,6 +228,10 @@ mod tests {
         assert_eq!(loaded.background_preset, "none");
         assert_eq!(loaded.background_dim, 18);
         assert_eq!(loaded.background_blur, 0);
+        assert!(!loaded.compat_check_before_launch);
+        assert!(!loaded.auto_backup_before_launch);
+        assert_eq!(loaded.auto_backup_scope, "light");
+        assert_eq!(loaded.backup_keep, 5);
 
         let saved = save_settings(
             &dir,
@@ -233,6 +255,10 @@ mod tests {
                 background_preset: " Aurora ".to_string(),
                 background_dim: 42,
                 background_blur: 8,
+                auto_backup_before_launch: true,
+                auto_backup_scope: " FULL ".to_string(),
+                backup_keep: 9,
+                compat_check_before_launch: true,
             },
         )
         .unwrap();
@@ -243,6 +269,9 @@ mod tests {
         assert_eq!(saved.background_preset, "aurora");
         assert_eq!(saved.background_dim, 42);
         assert_eq!(saved.background_blur, 8);
+        assert!(saved.auto_backup_before_launch);
+        assert_eq!(saved.auto_backup_scope, "full");
+        assert_eq!(saved.backup_keep, 9);
         assert_eq!(saved.game_dir, "D:\\Games\\Minecraft");
         assert!(saved.show_logs_on_launch);
         assert_eq!(saved.theme, "nothing");
@@ -366,8 +395,12 @@ mod tests {
 
         let weird_wallpaper = normalized(AppSettings {
             background_preset: "hacker".to_string(),
+            auto_backup_scope: "everything".to_string(),
+            backup_keep: 0,
             ..Default::default()
         });
         assert_eq!(weird_wallpaper.background_preset, "none");
+        assert_eq!(weird_wallpaper.auto_backup_scope, "light");
+        assert_eq!(weird_wallpaper.backup_keep, 1);
     }
 }

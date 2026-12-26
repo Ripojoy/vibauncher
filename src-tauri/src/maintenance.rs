@@ -283,6 +283,17 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
 }
 
+/// Removes the Modrinth metadata cache and returns the number of freed bytes.
+pub fn clear_content_cache(data_dir: &Path) -> u64 {
+    let path = data_dir.join("content-cache.json");
+    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if fs::remove_file(&path).is_ok() {
+        size
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

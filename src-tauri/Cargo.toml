@@ -1,6 +1,6 @@
 [package]
 name = "vibauncher"
-version = "0.8.0"
+version = "0.9.0"
 description = "Vibauncher — лаунчер Minecraft"
 authors = ["you"]
 edition = "2024"
@@ -35,6 +35,9 @@ flate2 = "1"
 futures-util = "0.3"
 rfd = "0.15"
 tauri-plugin-updater = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

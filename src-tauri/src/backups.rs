@@ -36,6 +36,8 @@ pub struct BackupManifest {
     pub created_at_ms: u64,
     pub files: u64,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -51,6 +53,7 @@ pub struct BackupEntry {
     pub game_version: String,
     pub loader: String,
     pub manifest_ok: bool,
+    pub auto: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -237,6 +240,7 @@ fn entry_from_manifest(name: String, size_bytes: u64, fallback_ms: u64, manifest
             game_version: m.game_version,
             loader: m.loader,
             manifest_ok: true,
+            auto: m.auto,
         },
         None => BackupEntry {
             name,
@@ -267,6 +271,43 @@ pub fn create_backup(
     instance_dir: &Path,
     profile: &Profile,
     scope: &str,
+) -> Result<BackupEntry, String> {
+    create_backup_inner(data_dir, instance_dir, profile, scope, false)
+}
+
+/// Creates a pre-launch backup and keeps only the newest `keep` automatic
+/// backups for this profile (manual backups are never touched).
+pub fn create_auto_backup(
+    data_dir: &Path,
+    instance_dir: &Path,
+    profile: &Profile,
+    scope: &str,
+    keep: u8,
+) -> Result<BackupEntry, String> {
+    let entry = create_backup_inner(data_dir, instance_dir, profile, scope, true)?;
+    let keep = keep.clamp(1, 20) as usize;
+    if let Ok(entries) = list_backups(data_dir, &profile.id) {
+        let dir = backups_dir(data_dir, &profile.id)?;
+        let mut seen = 0usize;
+        for item in entries {
+            if !item.auto {
+                continue;
+            }
+            seen += 1;
+            if seen > keep {
+                let _ = fs::remove_file(dir.join(&item.name));
+            }
+        }
+    }
+    Ok(entry)
+}
+
+fn create_backup_inner(
+    data_dir: &Path,
+    instance_dir: &Path,
+    profile: &Profile,
+    scope: &str,
+    auto: bool,
 ) -> Result<BackupEntry, String> {
     let scope = normalize_scope(scope)?;
     if !instance_dir.is_dir() {
@@ -305,6 +346,7 @@ pub fn create_backup(
         created_at_ms: created_ms,
         files: files.len() as u64,
         total_bytes,
+        auto,
     };
 
     let write_result = (|| -> Result<(), String> {
@@ -725,6 +767,7 @@ mod tests {
             created_at_ms: 1_700_000_000_000,
             files: 1,
             total_bytes: 4,
+            auto: false,
         })
         .unwrap()
     }
