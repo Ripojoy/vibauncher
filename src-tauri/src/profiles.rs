@@ -161,18 +161,31 @@ fn ensure_loaded_profile(profile: &mut Profile) {
     }
 }
 
-/// Loads profiles, creating the default profile on first run or when the file is broken.
-/// A saved file with an empty list stays empty (the user deleted every build).
+fn preserve_corrupt_profiles(path: &Path) {
+    let backup = path.with_extension(format!("json.corrupt-{}", now_ms()));
+    if fs::rename(path, &backup).is_err() {
+        let _ = fs::copy(path, &backup);
+    }
+}
+
+/// Loads saved profiles. A missing file means first run (no builds yet); a
+/// broken file is kept as `profiles.json.corrupt-<ms>` and the list starts empty.
 pub fn load_profiles(data_dir: &Path) -> ProfilesFile {
-    let mut file = match fs::read_to_string(profiles_path(data_dir))
+    let path = profiles_path(data_dir);
+    let parsed = fs::read_to_string(&path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<ProfilesFile>(&raw).ok())
-    {
+        .and_then(|raw| serde_json::from_str::<ProfilesFile>(&raw).ok());
+    let mut file = match parsed {
         Some(file) => file,
-        None => ProfilesFile {
-            active_id: String::new(),
-            profiles: vec![default_profile()],
-        },
+        None => {
+            if path.is_file() {
+                preserve_corrupt_profiles(&path);
+            }
+            ProfilesFile {
+                active_id: String::new(),
+                profiles: Vec::new(),
+            }
+        }
     };
     for p in &mut file.profiles {
         ensure_loaded_profile(p);
@@ -254,6 +267,9 @@ pub fn upsert_profile(data_dir: &Path, mut profile: Profile) -> Result<ProfilesF
         *existing = profile;
     } else {
         file.profiles.push(profile);
+    }
+    if !file.profiles.iter().any(|p| p.id == file.active_id) {
+        file.active_id = file.profiles.first().map(|p| p.id.clone()).unwrap_or_default();
     }
     save_profiles(data_dir, &file)?;
     Ok(file)
@@ -463,16 +479,6 @@ pub fn set_active(data_dir: &Path, id: &str) -> Result<ProfilesFile, String> {
     Ok(file)
 }
 
-pub fn active_profile(data_dir: &Path) -> Profile {
-    let file = load_profiles(data_dir);
-    file.profiles
-        .iter()
-        .find(|p| p.id == file.active_id)
-        .cloned()
-        .or_else(|| file.profiles.first().cloned())
-        .unwrap_or_else(default_profile)
-}
-
 /// Splits a command-line string into arguments, honoring single/double quotes.
 pub fn split_args(input: &str) -> Vec<String> {
     let mut args = Vec::new();
@@ -528,9 +534,18 @@ mod tests {
     fn last_profile_can_be_deleted_and_recreated() {
         let dir = temp_dir();
         let _ = fs::remove_dir_all(&dir);
+        // First run: no saved profiles, so no «По умолчанию» build appears.
         let initial = load_profiles(&dir);
-        assert_eq!(initial.profiles.len(), 1);
-        let only_id = initial.profiles[0].id.clone();
+        assert!(initial.profiles.is_empty());
+
+        let new_profile = Profile {
+            id: String::new(),
+            name: "Первая сборка".to_string(),
+            ..default_profile()
+        };
+        let added = upsert_profile(&dir, new_profile).unwrap();
+        assert_eq!(added.profiles.len(), 1);
+        let only_id = added.profiles[0].id.clone();
 
         let after = delete_profile(&dir, &only_id).unwrap();
         assert!(after.profiles.is_empty());
@@ -540,14 +555,32 @@ mod tests {
         let reloaded = load_profiles(&dir);
         assert!(reloaded.profiles.is_empty());
 
-        let new_profile = Profile {
-            id: String::new(),
-            name: "Первая сборка".to_string(),
-            ..default_profile()
-        };
-        let added = upsert_profile(&dir, new_profile).unwrap();
-        assert_eq!(added.profiles.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
+    #[test]
+    fn corrupt_profiles_file_is_preserved() {
+        let dir = temp_dir();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = profiles_path(&dir);
+        fs::write(&path, "{not json").unwrap();
+
+        let loaded = load_profiles(&dir);
+        assert!(loaded.profiles.is_empty());
+        assert!(!path.exists());
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("profiles.json.corrupt-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(&backups[0]).unwrap(), "{not json");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -610,7 +643,7 @@ mod tests {
         // Duplicating a copy keeps a single suffix and increments it.
         let third = duplicate_profile(&dir, &game_dir, &first.profile.id).unwrap();
         assert_eq!(third.profile.name, "Моя сборка (копия 3)");
-        assert_eq!(third.profiles.profiles.len(), 5);
+        assert_eq!(third.profiles.profiles.len(), 4);
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&game_dir);

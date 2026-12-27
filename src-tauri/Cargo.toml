@@ -1,6 +1,6 @@
 [package]
 name = "vibauncher"
-version = "0.15.0"
+version = "0.15.1"
 description = "Vibauncher — лаунчер Minecraft"
 authors = ["you"]
 edition = "2024"

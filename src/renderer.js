@@ -82,7 +82,6 @@ const contentState = {
   versionsChooserFile: null,
   versionsFiltered: false,
   versionsSeq: 0,
-  installedSeq: 0,
   categories: new Map(),
   searchTimer: null,
   // When content is opened from a build, every search is locked to that build.
@@ -336,11 +335,6 @@ function categoryChip(name) {
   return chip;
 }
 
-function loaderLabelName(loader) {
-  if (!loader) return 'Vanilla';
-  return loaderName(loader);
-}
-
 function formatCount(n) {
   const num = Number(n) || 0;
   if (num >= 1_000_000) return `${(num / 1_000_000).toFixed(1).replace('.', ',')} млн`;
@@ -448,18 +442,6 @@ function uiConfirm(message, opts = {}) {
   });
 }
 
-function uiPrompt(message, opts = {}) {
-  return uiDialog({
-    title: opts.title || 'Ввод',
-    message,
-    confirmLabel: opts.confirmLabel || 'Создать',
-    input: true,
-    value: opts.value || '',
-    placeholder: opts.placeholder || '',
-    maxlength: opts.maxlength || 40,
-  });
-}
-
 if ($('dialogOkBtn')) {
   $('dialogOkBtn').addEventListener('click', () => {
     const inputVisible = !$('dialogInput').hidden;
@@ -521,22 +503,6 @@ let navHistory = [{ kind: 'view', view: 'builds', buildId: null }];
 let navIndex = 0;
 let navApplying = false;
 const navModalOpeners = new Map();
-
-const NAV_MODAL_IDS = [
-  'dialogModal',
-  'logModal',
-  'tileCustomizeModal',
-  'buildChooserModal',
-  'accountModal',
-  'buildContextMenu',
-  'versionsModal',
-  'profileModal',
-  'modpackWizard',
-  'onboardingModal',
-  'commandPalette',
-  'serverModal',
-  'screenshotModal',
-];
 
 function navCurrentEntry() {
   return navHistory[navIndex] || null;
@@ -713,7 +679,6 @@ function setView(view) {
 function openGlobalContent() {
   contentState.scopeProfileId = null;
   if (!contentState.kind || contentState.kind === 'installed') contentState.kind = 'mod';
-  if ($('contentOnlyProfile')) $('contentOnlyProfile').checked = false;
   setView('content');
 }
 
@@ -1468,6 +1433,13 @@ function renderProfiles() {
     opt.textContent = `${p.name} — ${profileTitle(p)}`;
     select.appendChild(opt);
   }
+  if (!active) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Сборок пока нет';
+    select.appendChild(opt);
+  }
+  select.disabled = !active;
   if (active) {
     select.value = active.id;
     const parts = [];
@@ -1486,10 +1458,10 @@ function renderProfiles() {
   } else {
     $('profileSummary').textContent = '';
   }
-  $('deleteProfileBtn').hidden = false;
-  $('deleteProfileBtn').disabled = false;
+  $('deleteProfileBtn').hidden = !active;
+  $('deleteProfileBtn').disabled = !active;
+  $('editProfileBtn').disabled = !active;
   renderBuildsPanel();
-  updateContentFilterLabel();
   updatePlayState();
 }
 
@@ -2071,7 +2043,7 @@ $('saveProfileBtn').addEventListener('click', async () => {
 // Launch
 // ---------------------------------------------------------------------------
 function updatePlayState() {
-  const disabled = !(loggedIn && javaOk) || playBusy;
+  const disabled = !(loggedIn && javaOk) || playBusy || !activeProfile();
   const playBtn = $('playBtn');
   if (playBtn) playBtn.disabled = disabled;
   if ($('playBtnLabel')) $('playBtnLabel').textContent = playBusy ? 'Запуск…' : 'Играть';
@@ -2206,11 +2178,16 @@ async function runPreLaunchCompatCheck(profile) {
 
 async function playGame(quickPlay = null) {
   if (playBusy) return;
+  const profile = activeProfile();
+  if (!profile) {
+    toast('Сначала создайте сборку.', 'error');
+    updatePlayState();
+    return;
+  }
   if (!loggedIn || !javaOk) {
     updatePlayState();
     return;
   }
-  const profile = activeProfile();
   if (
     profile &&
     settingsState.compatCheckBeforeLaunch &&
@@ -2741,18 +2718,6 @@ async function refreshInstalledIndex(profileId) {
   return map;
 }
 
-function updateContentFilterLabel() {
-  const profile = contentProfile();
-  const label = $('contentProfileLabel');
-  if (!label) return;
-  if (!profile) {
-    label.textContent = 'Только для моего профиля';
-    return;
-  }
-  const loader = profile.loader && profile.loader !== 'vanilla' ? ` + ${loaderName(profile.loader)}` : '';
-  label.textContent = `Только для профиля «${profile.name}» (${profile.gameVersion}${loader})`;
-}
-
 function browseFilters(kind) {
   const scope = scopedProfile();
   if (scope) {
@@ -2765,34 +2730,13 @@ function browseFilters(kind) {
       filtered: true,
     };
   }
-  const profile = activeProfile();
   let gameVersion = ($('contentGameVersion') && $('contentGameVersion').value.trim()) || null;
   let loader = '';
   if (kind === 'mod' || kind === 'modpack') {
     loader = ($('contentLoader') && $('contentLoader').value.trim()) || '';
   }
   const category = ($('contentCategory') && $('contentCategory').value.trim()) || null;
-
-  // «Только для моего профиля» locks the catalogue to the active build's exact
-  // Minecraft version and loader (like a build-scoped search). Unchecked = global
-  // Modrinth catalogue (all versions and loaders).
-  if ((kind === 'mod' || kind === 'modpack') && $('contentOnlyProfile').checked && profile) {
-    const strict = profileVersionFilters(kind, profile);
-    return {
-      gameVersion: strict.gameVersion,
-      loader: strict.loader,
-      category,
-      filtered: true,
-    };
-  }
   return { gameVersion, loader: loader || null, category, filtered: false };
-}
-
-// Global content is "bound to the active build" only when the user ticks the checkbox.
-function globalActiveProfileContent() {
-  if (scopedProfile()) return false;
-  if (contentState.kind !== 'mod' && contentState.kind !== 'modpack') return false;
-  return !!($('contentOnlyProfile') && $('contentOnlyProfile').checked);
 }
 
 function contentFilters() {
@@ -2850,8 +2794,6 @@ function makeFilterChip(label, value, active, onClick, extraClass = '') {
 }
 
 function renderContentFilterChips() {
-  const profile = activeProfile();
-
   // Minecraft version chips
   const versionBox = $('contentVersionChips');
   const versionSelect = $('contentGameVersion');
@@ -3011,12 +2953,6 @@ function renderContentChrome() {
     if ($('contentCategory')) populateCategoryFilter(kind);
   }
   ensureContentCategories(kind);
-
-  const filterRow = $('contentFilterRow');
-  const showProfileFilter = !scope && (kind === 'mod' || kind === 'modpack');
-  filterRow.hidden = !showProfileFilter;
-  if ($('contentProfileField')) $('contentProfileField').hidden = !showProfileFilter;
-  updateContentFilterLabel();
 
   const notice = $('contentNotice');
   notice.className = 'notice';
@@ -3351,7 +3287,7 @@ function renderProjectCard(project) {
   const kind = contentState.kind;
   const filters = contentFilters();
   const scope = scopedProfile();
-  const profileScoped = scope || (globalActiveProfileContent() ? activeProfile() : null);
+  const profileScoped = scope;
   if (profileScoped && isProjectInstalled(profileScoped, kind, project.id, filters)) {
     verBtn.className = 'btn small installed';
     verBtn.textContent = 'Установлено ✓';
@@ -3436,7 +3372,7 @@ async function searchContent(reset = true) {
   $('contentSearchBtn').disabled = true;
 
   const kind = contentState.kind;
-  const { gameVersion, loader, category, filtered } = contentFilters();
+  const { gameVersion, loader, category } = contentFilters();
   const currentProfile = contentProfile();
   const offset = reset ? 0 : contentState.results.length;
 
@@ -3460,10 +3396,6 @@ async function searchContent(reset = true) {
     contentState.results = reset ? hits : contentState.results.concat(hits);
     contentState.total = (res && res.total) || contentState.results.length;
     renderResults();
-    if (reset && filtered && hits.length === 0) {
-      $('contentStatus').textContent =
-        'Для фильтра по профилю ничего не найдено — попробуйте снять галочку «Только для моего профиля».';
-    }
   } catch (err) {
     if (seq !== contentState.seq) return;
     const message = contentErrorMessage(err);
@@ -3529,30 +3461,6 @@ $('contentSearch').addEventListener('keydown', (e) => {
   }
 });
 
-$('contentOnlyProfile').addEventListener('change', () => {
-  const kind = contentState.kind;
-  if (kind === 'mod' || kind === 'modpack') {
-    const profile = activeProfile();
-    const verSelect = $('contentGameVersion');
-    const loaderSelect = $('contentLoader');
-    if ($('contentOnlyProfile').checked && profile) {
-      const gv = profile.gameVersion || profile.versionId || '';
-      if (verSelect) {
-        verSelect.value = Array.from(verSelect.options).some((o) => o.value === gv) ? gv : '';
-      }
-      if (loaderSelect) {
-        const lv = profile.loader && profile.loader !== 'vanilla' ? profile.loader : '';
-        loaderSelect.value = Array.from(loaderSelect.options).some((o) => o.value === lv) ? lv : '';
-      }
-    } else {
-      if (verSelect) verSelect.value = '';
-      if (loaderSelect) loaderSelect.value = '';
-    }
-  }
-  renderContentFilterChips();
-  if (kind === 'mod' || kind === 'modpack') searchContent(true);
-});
-
 for (const id of ['contentGameVersion', 'contentLoader', 'contentCategory']) {
   $(id).addEventListener('change', () => {
     handleContentFilterChange();
@@ -3568,7 +3476,6 @@ $('contentResetFiltersBtn').addEventListener('click', () => {
   $('contentGameVersion').value = '';
   $('contentLoader').value = '';
   $('contentCategory').value = '';
-  $('contentOnlyProfile').checked = false;
   if ($('contentVersionSearch')) $('contentVersionSearch').value = '';
   if ($('contentCategorySearch')) $('contentCategorySearch').value = '';
   renderContentFilterChips();
@@ -3830,6 +3737,14 @@ function renderInstallTab(project) {
   }
   hint.textContent = `Кнопка установит ${filterDesc}.`;
 
+  if (!profile) {
+    btn.className = 'btn primary';
+    btn.textContent = 'Сначала создайте сборку';
+    btn.title = 'Сборок пока нет';
+    btn.disabled = true;
+    btn.onclick = null;
+    return;
+  }
   if (isProjectInstalled(profile, kind, project.id, filters)) {
     btn.className = 'btn installed';
     btn.textContent = 'Установлено ✓';
@@ -3862,7 +3777,11 @@ async function installLatestRelease(project, opts = {}) {
       ? profileVersionFilters(kind, profile)
       : browseFilters(kind));
   const btn = opts.button || (inModal ? $('installLatestBtn') : null);
-  if (!project || !profile) return;
+  if (!project) return;
+  if (!profile) {
+    toast('Сначала создайте сборку.', 'error');
+    return;
+  }
 
   if (kind === 'mod' && (!profile.loader || profile.loader === 'vanilla')) {
     const ok = await uiConfirm(
@@ -4270,10 +4189,7 @@ function setVersionTab(tab) {
   $('versionsTabInstall').classList.toggle('hidden', tab !== 'install');
   $('versionsTabBuilds').classList.toggle('hidden', tab !== 'builds');
   if (tab === 'builds' && contentState.versionsProject) {
-    const useFilters = contentState.versionsChooser
-      ? true
-      : modalKind() === 'mod' && $('contentOnlyProfile').checked;
-    fetchBuilds(contentState.versionsProject, useFilters);
+    fetchBuilds(contentState.versionsProject, contentState.versionsChooser);
     loadBuildsInstalled(contentState.versionsProject);
   }
 }
@@ -4579,28 +4495,6 @@ function renderInstalled(data) {
       }
     }
     groups.appendChild(card);
-  }
-}
-
-async function loadInstalled() {
-  const seq = ++contentState.installedSeq;
-  const profile = activeProfile();
-  $('installedGroups').innerHTML = '<div class="loading-state">Сканирование папки инстанса…</div>';
-  $('installedDir').textContent = '';
-  try {
-    const data = await invoke('list_installed_content', {
-      profileId: profile ? profile.id : null,
-    });
-    if (seq !== contentState.installedSeq) return;
-    renderInstalled(data);
-    if (profile) refreshInstalledIndex(profile.id).catch(() => {});
-  } catch (err) {
-    if (seq !== contentState.installedSeq) return;
-    $('installedGroups').innerHTML = '';
-    const box = document.createElement('div');
-    box.className = 'notice error';
-    box.textContent = `Не удалось прочитать установленный контент: ${errorText(err)}`;
-    $('installedGroups').appendChild(box);
   }
 }
 
@@ -12389,18 +12283,6 @@ function openProfileFromPalette(id) {
   if (!hasLoader && ui.tab === 'mods') ui.tab = 'resourcePacks';
   setView('builds');
   renderBuildsView();
-}
-
-async function activateProfileFromPalette(id) {
-  try {
-    profilesState = await invoke('set_active_profile', { id });
-    onActiveProfileChanged();
-    if (currentView !== 'builds') setView('builds');
-    const p = activeProfile();
-    toast(p ? `Активная сборка: «${p.name || 'Без названия'}».` : 'Активная сборка изменена.');
-  } catch (err) {
-    toast(`Не удалось выбрать сборку: ${errorText(err)}`, 'error');
-  }
 }
 
 // --- Ctrl+K command palette -------------------------------------------------

@@ -447,7 +447,7 @@ pub async fn detect_lan_port(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Option<u16>, String> {
-    let profile = crate::resolve_profile(&app, profile_id.as_deref());
+    let profile = crate::resolve_profile(&app, profile_id.as_deref())?;
     let game_dir = crate::default_game_dir(&app);
     let instance_dir = crate::profiles::instance_dir(&game_dir, &profile);
     let log_path = instance_dir.join("logs").join("latest.log");

@@ -726,16 +726,14 @@ async fn duplicate_profile(
         .map_err(|e| format!("Не удалось скопировать сборку: {e}"))?
 }
 
-fn resolve_profile(app: &AppHandle, profile_id: Option<&str>) -> Profile {
-    let Ok(dir) = data_dir(app) else {
-        return profiles::default_profile();
-    };
+fn resolve_profile(app: &AppHandle, profile_id: Option<&str>) -> Result<Profile, String> {
+    let dir = data_dir(app)?;
     let file = profiles::load_profiles(&dir);
-    let found = profile_id
+    profile_id
         .and_then(|id| file.profiles.iter().find(|p| p.id == id).cloned())
         .or_else(|| file.profiles.iter().find(|p| p.id == file.active_id).cloned())
-        .or_else(|| file.profiles.first().cloned());
-    found.unwrap_or_else(profiles::default_profile)
+        .or_else(|| file.profiles.first().cloned())
+        .ok_or_else(|| "Сборка не найдена — создайте сборку.".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -845,7 +843,7 @@ async fn install_content(
 ) -> Result<ContentInstallResult, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let app_cb = app.clone();
     let on_progress = move |payload: ContentProgressPayload| {
@@ -883,7 +881,7 @@ async fn list_installed_content(
 ) -> Result<InstalledContent, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     Ok(content::scan_installed_enriched(&state.http, &dir, &instance_dir).await)
 }
@@ -898,7 +896,7 @@ async fn delete_installed_content(
 ) -> Result<InstalledContent, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     content::remove_installed(&instance_dir, &kind, &name)?;
     Ok(content::scan_installed_enriched(&state.http, &dir, &instance_dir).await)
@@ -915,7 +913,7 @@ async fn set_content_enabled(
 ) -> Result<InstalledContent, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     content::toggle_installed(&instance_dir, &kind, &name, enabled)?;
     Ok(content::scan_installed_enriched(&state.http, &dir, &instance_dir).await)
@@ -929,7 +927,7 @@ async fn check_content_updates(
 ) -> Result<Vec<content::ContentUpdate>, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     content::check_content_updates(
         &state.http,
@@ -949,7 +947,7 @@ async fn import_local_content(
     paths: Vec<String>,
 ) -> Result<Vec<ImportedFile>, String> {
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     tokio::task::spawn_blocking(move || content::import_local_files(&instance_dir, &kind, &paths))
         .await
@@ -1001,15 +999,15 @@ fn pick_game_folder() -> Option<String> {
 // Server browser (servers.dat)
 // ---------------------------------------------------------------------------
 
-fn servers_dir_for(app: &AppHandle, profile_id: Option<&str>) -> PathBuf {
+fn servers_dir_for(app: &AppHandle, profile_id: Option<&str>) -> Result<PathBuf, String> {
     let game_dir = default_game_dir(app);
-    let profile = resolve_profile(app, profile_id);
-    profiles::instance_dir(&game_dir, &profile)
+    let profile = resolve_profile(app, profile_id)?;
+    Ok(profiles::instance_dir(&game_dir, &profile))
 }
 
 #[tauri::command]
 fn get_servers(app: AppHandle, profile_id: Option<String>) -> Result<Vec<ServerEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     servers::load_servers(&dir)
 }
 
@@ -1020,7 +1018,7 @@ fn save_server(
     server: ServerEntry,
     original_ip: Option<String>,
 ) -> Result<Vec<ServerEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     let ip = servers::sanitize_ip(&server.ip)?;
     let mut entry = server;
     entry.ip = ip;
@@ -1036,7 +1034,7 @@ fn delete_server(
     profile_id: Option<String>,
     ip: String,
 ) -> Result<Vec<ServerEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     let existing = servers::load_servers(&dir)?;
     let updated = servers::remove_server(existing, &ip);
     servers::save_servers(&dir, &updated)?;
@@ -1055,7 +1053,7 @@ async fn list_worlds(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Vec<worlds::WorldEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || worlds::list_worlds(&dir))
         .await
         .map_err(|e| format!("Не удалось получить список миров: {e}"))
@@ -1067,7 +1065,7 @@ async fn delete_world(
     profile_id: Option<String>,
     folder: String,
 ) -> Result<Vec<worlds::WorldEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || {
         worlds::delete_world(&dir, &folder)?;
         Ok(worlds::list_worlds(&dir))
@@ -1081,7 +1079,7 @@ async fn list_screenshots(
     app: AppHandle,
     profile_id: Option<String>,
 ) -> Result<Vec<worlds::ScreenshotEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || worlds::list_screenshots(&dir))
         .await
         .map_err(|e| format!("Не удалось получить список скриншотов: {e}"))
@@ -1093,7 +1091,7 @@ async fn delete_screenshot(
     profile_id: Option<String>,
     name: String,
 ) -> Result<Vec<worlds::ScreenshotEntry>, String> {
-    let dir = servers_dir_for(&app, profile_id.as_deref());
+    let dir = servers_dir_for(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || {
         worlds::delete_screenshot(&dir, &name)?;
         Ok(worlds::list_screenshots(&dir))
@@ -1108,7 +1106,7 @@ fn open_game_folder(
     profile_id: Option<String>,
     folder: Option<String>,
 ) -> Result<(), String> {
-    let base = servers_dir_for(&app, profile_id.as_deref());
+    let base = servers_dir_for(&app, profile_id.as_deref())?;
     let sub = folder.unwrap_or_default();
     let sub = sub.trim();
     let target = match sub {
@@ -1772,7 +1770,10 @@ async fn play_game(
     };
 
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = match resolve_profile(&app, profile_id.as_deref()) {
+        Ok(profile) => profile,
+        Err(msg) => return Ok(fail_quiet(&app, msg)),
+    };
     if let Ok(mut slot) = launch_meta.lock() {
         *slot = Some(LaunchMeta {
             data_dir: data_dir(&app).ok(),
@@ -2273,7 +2274,7 @@ async fn list_crashes(
 ) -> Result<Vec<crashes::CrashEntry>, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let sessions = stats::sessions(&data);
     tokio::task::spawn_blocking(move || {
@@ -2292,7 +2293,7 @@ async fn read_crash_text(
 ) -> Result<String, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let sessions = stats::sessions(&data);
     tokio::task::spawn_blocking(move || {
@@ -2311,7 +2312,7 @@ async fn delete_crash(
 ) -> Result<Vec<crashes::CrashEntry>, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     tokio::task::spawn_blocking(move || {
         crashes::delete_crash(&instance_dir, &source, &name)?;
@@ -2333,7 +2334,7 @@ async fn get_storage_report(
 ) -> Result<maintenance::StorageReport, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || maintenance::storage_report(&data, &game_dir, &profile))
         .await
         .map_err(|e| format!("Не удалось рассчитать размеры папок: {e}"))
@@ -2347,7 +2348,7 @@ fn open_storage_folder(
 ) -> Result<(), String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let path = maintenance::resolve_storage_target(&data, &game_dir, &profile, &target)?;
     maintenance::open_folder(&path)
 }
@@ -2375,7 +2376,7 @@ async fn check_game_files(
     profile_id: Option<String>,
 ) -> Result<installer::FileCheckReport, String> {
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let version = version_to_check(&profile);
     tokio::task::spawn_blocking(move || installer::check_installed(&game_dir, &version))
         .await
@@ -2388,7 +2389,7 @@ async fn repair_game_files(
     profile_id: Option<String>,
 ) -> Result<installer::FileCheckReport, String> {
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let version = version_to_check(&profile);
     let app_cb = app.clone();
     let progress = move |payload: ProgressPayload| {
@@ -2421,7 +2422,7 @@ async fn check_profile_compat(
 ) -> Result<compat::CompatReport, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     Ok(compat::check_profile_compat(&state.http, &dir, &instance_dir, &profile).await)
 }
@@ -2468,7 +2469,7 @@ async fn install_missing_mod(
 ) -> Result<InstallMissingModResult, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let summary = modpack::install_missing_mod(
         &state.http,
@@ -2491,7 +2492,7 @@ async fn audit_modpack_optimizations(
     profile_id: Option<String>,
 ) -> Result<modpack::OptimizationAudit, String> {
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     tokio::task::spawn_blocking(move || {
         let specs = modpack::detect_system_specs();
@@ -2548,7 +2549,7 @@ async fn latest_crash_diagnosis(
 ) -> Result<Option<crashes::CrashEntry>, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     tokio::task::spawn_blocking(move || {
         let sessions = stats::sessions(&data);
@@ -2568,7 +2569,7 @@ async fn install_modpack_mods(
 ) -> Result<modpack::ModpackInstallSummary, String> {
     let game_dir = default_game_dir(&app);
     let dir = data_dir(&app)?;
-    let profile = resolve_profile(&app, Some(&profile_id));
+    let profile = resolve_profile(&app, Some(&profile_id))?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let app_event = app.clone();
     let on_event = move |payload: modpack::ModpackProgressPayload| {
@@ -2629,7 +2630,7 @@ async fn list_backups(
     profile_id: Option<String>,
 ) -> Result<Vec<backups::BackupEntry>, String> {
     let data = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || backups::list_backups(&data, &profile.id))
         .await
         .map_err(|e| format!("Не удалось получить список резервных копий: {e}"))?
@@ -2643,7 +2644,7 @@ async fn create_backup(
 ) -> Result<Vec<backups::BackupEntry>, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     tokio::task::spawn_blocking(move || -> Result<Vec<backups::BackupEntry>, String> {
         backups::create_backup(&data, &instance_dir, &profile, &scope)?;
@@ -2661,7 +2662,7 @@ async fn restore_backup(
 ) -> Result<backups::BackupRestoreResult, String> {
     let data = data_dir(&app)?;
     let game_dir = default_game_dir(&app);
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let instance_dir = profiles::instance_dir(&game_dir, &profile);
     let profile_id = profile.id;
     tokio::task::spawn_blocking(move || {
@@ -2678,7 +2679,7 @@ async fn delete_backup(
     name: String,
 ) -> Result<Vec<backups::BackupEntry>, String> {
     let data = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     tokio::task::spawn_blocking(move || backups::delete_backup(&data, &profile.id, &name))
         .await
         .map_err(|e| format!("Не удалось удалить резервную копию: {e}"))?
@@ -2687,7 +2688,7 @@ async fn delete_backup(
 #[tauri::command]
 fn open_backups_folder(app: AppHandle, profile_id: Option<String>) -> Result<(), String> {
     let data = data_dir(&app)?;
-    let profile = resolve_profile(&app, profile_id.as_deref());
+    let profile = resolve_profile(&app, profile_id.as_deref())?;
     let dir = backups::ensure_backups_dir(&data, &profile.id)?;
     maintenance::open_folder(&dir)
 }
